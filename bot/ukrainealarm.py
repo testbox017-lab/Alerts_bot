@@ -80,6 +80,27 @@ def convert(alerts_json: list, regions: dict[str, dict]) -> dict[str, dict]:
     return res
 
 
+async def fetch_regions(session: aiohttp.ClientSession, token: str = "") -> dict[str, dict]:
+    """Справочник областей/районов/громад для выбора кнопками (/raion).
+    Сначала зеркало без ключа (чтобы не тратить лимит ключа ~1 запрос/мин),
+    потом официальный API с ключом. Кэш общий с fetch_active."""
+    global _regions, _regions_at
+    if _regions and time.monotonic() - _regions_at < REGIONS_TTL:
+        return _regions
+    timeout = aiohttp.ClientTimeout(total=15)
+    err: Exception | None = None
+    for base, headers in [(MIRROR_URL, {})] + ([(OFFICIAL_URL, {"Authorization": token})] if token else []):
+        try:
+            async with session.get(f"{base}/regions", headers=headers, timeout=timeout) as r:
+                r.raise_for_status()
+                _regions = parse_regions(await r.json(content_type=None))
+                _regions_at = time.monotonic()
+                return _regions
+        except Exception as e:  # noqa: BLE001
+            err = e
+    raise err or RuntimeError("no regions")
+
+
 async def fetch_active(session: aiohttp.ClientSession, token: str) -> dict[str, dict]:
     global _regions, _regions_at
     base = OFFICIAL_URL if token else MIRROR_URL
