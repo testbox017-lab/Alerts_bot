@@ -28,7 +28,8 @@ After `/start` a menu appears at the bottom of the screen: **💡 Power schedule
 | `/start` | choose oblast and queue |
 | `/settings` | current settings with "change" buttons |
 | `/status` | active alerts right now |
-| `/raion Ніжинський, Бахмацька` | only alerts for the whole oblast plus these raions/hromadas; `/raion clear` for the whole oblast |
+| `/raion` | pick raions and hromadas with buttons (⚙️ → 🔎 Райони): oblast → raion → "whole raion" or single hromadas marked ✅; a pick applies only to its own oblast |
+| `/raion Ніжинський, Бахмацька` | the same as text: whole-oblast alerts plus these raions/hromadas in all the chat's oblasts; `/raion clear` for the whole oblast |
 | `/svet` | schedule for today and tomorrow (the "📋 All queues" button shows every queue of the provider) |
 | `/svet 06:00-09:00 15-18` | manual override for today (`/svet zavtra …` for tomorrow, `/svet -` for no outages, `/svet clear` to remove overrides) |
 | `/remind 30` | how many minutes in advance to warn before power goes off and comes back (`0` turns reminders off) |

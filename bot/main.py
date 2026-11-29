@@ -1,6 +1,7 @@
 """Telegram-бот: воздушные тревоги + графики отключений света для многих чатов."""
 
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime, timedelta
@@ -14,7 +15,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile)
 
-from . import alerts, backup, config, digest, i18n, power, sender
+from . import alerts, backup, config, digest, i18n, places, power, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub
 from .regions import OBLASTS, POWER_SOURCES, sources_for_oblast
@@ -253,7 +254,7 @@ def describe(sub: Sub) -> str:
     names = ", ".join(i18n.oblast(o, lang) for o in obs) or T(lang, "d_none")
     lines = [T(lang, "d_oblast" if len(obs) <= 1 else "d_oblasts", x=names)]
     if sub.raion:
-        lines.append(T(lang, "d_raion", x=sub.raion))
+        lines.append(T(lang, "d_raion", x=places.describe(sub.raion, obs, lang)))
     if sub.power:
         name = POWER_SOURCES[sub.power][0] if sub.power in POWER_SOURCES else sub.power
         lines.append(T(lang, "d_power", name=name, queues=queue_label(sub)))
@@ -782,12 +783,18 @@ async def cmd_raion(m: Message, command: CommandObject):
     sub = db.get(m.chat.id)
     if not sub:
         return await reply(m, T(None, "need_start"))
-    arg = (command.args or "").strip()
-    if not arg:
-        return await reply(m, T(sub.lang, "raion_now", x=sub.raion or T(sub.lang, "whole_oblast")))
     if not await guard(m):
         return
-    db.update(m.chat.id, raion=None if arg.lower() in ("clear", "-") else arg)
+    arg = (command.args or "").strip()
+    if not arg:   # без аргументов — выбор кнопками
+        text, markup = await raion_entry(sub)
+        return await reply(m, text, reply_markup=markup)
+    if arg.lower() in ("clear", "-"):
+        db.update(m.chat.id, raion=None)
+    else:   # ручной фильтр на все области; выбор кнопками сохраняем
+        keep = [e for e in places.parse(sub.raion) if e.oblast is not None]
+        typed = [places.Entry(None, x.strip()) for x in arg.split(",") if x.strip()]
+        db.update(m.chat.id, raion=places.dump(keep + typed))
     await reply(m, describe(db.get(m.chat.id)))
 
 
@@ -870,9 +877,8 @@ async def cb_set(c: CallbackQuery):
     elif c.data == "set:qt":
         await c.message.edit_text(quiet_prompt(sub), reply_markup=quiet_kb(lang))
     elif c.data == "set:rn":
-        await c.message.edit_text(
-            T(lang, "raion_prompt", x=sub.raion or T(lang, "whole_oblast")),
-            reply_markup=kb([[(T(lang, "whole_oblast_btn"), "rn:clear")]]))
+        text, markup = await raion_entry(sub)
+        await c.message.edit_text(text, reply_markup=markup)
     else:
         await c.message.edit_text(T(lang, "whose_power"), reply_markup=power_kb(sub.oblasts, lang=lang))
     await c.answer()
@@ -926,13 +932,176 @@ async def cb_summary_quiet(c: CallbackQuery):
     await c.answer(note)
 
 
-@dp.callback_query(F.data == "rn:clear")
-async def cb_raion_clear(c: CallbackQuery):
+# ---------- выбор районов и громад кнопками ----------
+HROMADA_PAGE = 20
+_tree: tuple[int, places.Tree] | None = None   # (id справочника ukrainealarm, дерево)
+
+
+async def region_tree() -> places.Tree | None:
+    """Области -> районы -> громады из справочника ukrainealarm (кэш на сутки).
+    Последнее удачное дерево храним в базе — на случай, если API недоступно."""
+    global _tree
+    try:
+        regions = await ukrainealarm.fetch_regions(http, config.UKRAINEALARM_TOKEN)
+    except Exception as e:  # noqa: BLE001
+        log.warning("справочник районов не загрузился: %s", alerts.err_text(e))
+        if _tree:
+            return _tree[1]
+        saved = db.setting("regions_tree")
+        return json.loads(saved) if saved else None
+    if not _tree or _tree[0] != id(regions):
+        tree = places.build_tree(regions, OBLASTS)
+        _tree = (id(regions), tree)
+        if tree:
+            db.set_setting("regions_tree", json.dumps(tree, ensure_ascii=False))
+    return _tree[1]
+
+
+def hromada_btn(name: str) -> str:
+    return places.short(name).removesuffix(" громада")
+
+
+def raion_home(sub: Sub) -> tuple[str, InlineKeyboardMarkup]:
+    lang = sub.lang
+    rows = []
+    for o in sub.oblasts:
+        n = len(places.selected(sub.raion, o))
+        rows.append([(i18n.oblast_btn(o, lang) + (f" ({n})" if n else ""), f"rn:o:{OBLASTS.index(o)}")])
+    if sub.raion:
+        rows.append([(T(lang, "rn_clear_all_btn"), "rn:clear")])
+    rows.append([(T(lang, "rn_settings_btn"), "rn:back")])
+    return T(lang, "rn_home", x=places.describe(sub.raion, sub.oblasts, lang)), kb(rows)
+
+
+def typed_note(sub: Sub) -> str:
+    typed = [e.raion for e in places.parse(sub.raion) if e.oblast is None]
+    return "\n\n" + T(sub.lang, "rn_typed", x=", ".join(typed)) if typed else ""
+
+
+def raion_oblast(sub: Sub, tree: places.Tree, oi: int) -> tuple[str, InlineKeyboardMarkup]:
+    lang, ob = sub.lang, OBLASTS[oi]
+    back = (T(lang, "rn_back_btn"), "rn:home") if len(sub.oblasts) > 1 else (T(lang, "rn_settings_btn"), "rn:back")
+    raions = places.raion_list(tree, ob)
+    if not raions:
+        return T(lang, "rn_no_raions", oblast=i18n.oblast(ob, lang)), kb([[back]])
+    sel = places.selected(sub.raion, ob)
+    rows = []
+    for ri, r in enumerate(raions):
+        whole = places.Entry(ob, r) in sel
+        n = sum(1 for e in sel if e.raion == r and e.hromada)
+        mark = "✅ " if whole else ("🔹 " if n else "")
+        rows.append([(mark + (r or T(lang, "rn_loose")) + (f" ({n})" if n and not whole else ""),
+                      f"rn:r:{oi}:{ri}:0")])
+    if sel:
+        rows.append([(T(lang, "rn_oblast_clear_btn"), f"rn:c:{oi}")])
+    rows.append([back])
+    now = ", ".join(places.short(e.hromada or e.raion) for e in sel) or T(lang, "whole_oblast")
+    return T(lang, "rn_oblast", oblast=i18n.oblast(ob, lang), x=now) + typed_note(sub), kb(rows)
+
+
+def raion_hromadas(sub: Sub, tree: places.Tree, oi: int, ri: int,
+                   page: int) -> tuple[str, InlineKeyboardMarkup]:
+    lang, ob = sub.lang, OBLASTS[oi]
+    r = places.raion_list(tree, ob)[ri]
+    hs = tree[ob][r]
+    pages = max(1, -(-len(hs) // HROMADA_PAGE))
+    page = min(max(page, 0), pages - 1)
+    sel = places.selected(sub.raion, ob)
+    whole = bool(r) and places.Entry(ob, r) in sel
+    rows = []
+    if r:
+        rows.append([(("✅ " if whole else "▫️ ") + T(lang, "rn_whole_raion_btn"), f"rn:t:{oi}:{ri}:{page}")])
+    start = page * HROMADA_PAGE
+    btns = [(("✅ " if whole or places.Entry(ob, r, h) in sel else "") + hromada_btn(h),
+             f"rn:h:{oi}:{ri}:{hi}:{page}")
+            for hi, h in enumerate(hs[start:start + HROMADA_PAGE], start)]
+    rows += chunk(btns, 2)
+    if pages > 1:
+        nav = [("◀️", f"rn:r:{oi}:{ri}:{page - 1}")] if page > 0 else []
+        nav.append((f"{page + 1}/{pages}", "rn:x"))
+        if page < pages - 1:
+            nav.append(("▶️", f"rn:r:{oi}:{ri}:{page + 1}"))
+        rows.append(nav)
+    rows.append([(T(lang, "rn_back_btn"), f"rn:o:{oi}")])
+    key = "rn_raion_whole" if whole else ("rn_raion" if r else "rn_loose_text")
+    return T(lang, key, raion=r, oblast=i18n.oblast(ob, lang)), kb(rows)
+
+
+async def raion_entry(sub: Sub) -> tuple[str, InlineKeyboardMarkup]:
+    """Первый экран: одна область — сразу её районы, несколько — список областей."""
+    if not sub.oblasts:
+        return T(sub.lang, "need_oblast"), kb([[(T(sub.lang, "rn_settings_btn"), "rn:back")]])
+    if len(sub.oblasts) == 1:
+        tree = await region_tree()
+        if tree is None:
+            return T(sub.lang, "rn_no_tree"), kb([[(T(sub.lang, "rn_settings_btn"), "rn:back")]])
+        return raion_oblast(sub, tree, OBLASTS.index(sub.oblasts[0]))
+    return raion_home(sub)
+
+
+@dp.callback_query(F.data.startswith("rn:"))
+async def cb_raion(c: CallbackQuery):
+    parts = c.data.split(":")[1:]
+    if parts[0] == "x":   # номер страницы
+        return await c.answer()
     if not await cb_guard(c):
         return
-    db.update(c.message.chat.id, raion=None)
-    await show_settings(c)
-    await c.answer()
+    chat_id = c.message.chat.id
+    sub = db.get(chat_id)
+    if not sub:
+        return await c.answer(T(None, "need_start"), show_alert=True)
+    lang, act = sub.lang, parts[0]
+    note = None
+    if act == "back":
+        await show_settings(c)
+        return await c.answer()
+    if act == "clear":
+        db.update(chat_id, raion=None)
+        sub = db.get(chat_id)
+        text, markup = await raion_entry(sub)
+        note = T(lang, "whole_oblast_btn")
+    elif act == "home":
+        text, markup = raion_home(sub)
+    else:
+        nums = [int(x) for x in parts[1:]]
+        oi = nums[0]
+        if not 0 <= oi < len(OBLASTS) or OBLASTS[oi] not in sub.oblasts:
+            text, markup = await raion_entry(sub)
+        else:
+            ob = OBLASTS[oi]
+            tree = await region_tree()
+            if tree is None:
+                return await c.answer(T(lang, "rn_no_tree"), show_alert=True)
+            raions = places.raion_list(tree, ob)
+            if act in ("r", "t", "h") and not nums[1] < len(raions):
+                act = "o"   # справочник обновился — назад к списку районов
+            if act == "c":
+                db.update(chat_id, raion=places.clear_oblast(sub.raion, ob))
+            elif act == "t":
+                r = raions[nums[1]]
+                # весь район вместо отдельных громад этого района
+                rest = [e for e in places.parse(sub.raion)
+                        if not (e.oblast == ob and e.raion == r and e.hromada)]
+                db.update(chat_id, raion=places.toggle(places.dump(rest), ob, r))
+            elif act == "h":
+                r = raions[nums[1]]
+                hs = tree[ob][r]
+                if nums[2] >= len(hs):
+                    act = "r"
+                elif r and places.Entry(ob, r) in places.selected(sub.raion, ob):
+                    return await c.answer(T(lang, "rn_whole_selected"), show_alert=True)
+                else:
+                    db.update(chat_id, raion=places.toggle(sub.raion, ob, r, hs[nums[2]]))
+            sub = db.get(chat_id)
+            if act in ("o", "c"):
+                text, markup = raion_oblast(sub, tree, oi)
+            else:
+                text, markup = raion_hromadas(sub, tree, oi, nums[1], nums[-1])
+    try:
+        await c.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:   # текст и кнопки не изменились
+        pass
+    await c.answer(note)
 
 
 @dp.callback_query(F.data.startswith("ob:"))
@@ -949,7 +1118,8 @@ async def cb_oblast(c: CallbackQuery):
         return await c.answer(T(lang, "max_oblasts", n=MAX_OBLASTS), show_alert=True)
     else:
         sel.append(oblast)
-    db.update(chat.id, oblast=",".join(sel) or None, **({} if sel else {"raion": None}))
+    db.update(chat.id, oblast=",".join(sel) or None,
+              raion=places.keep_oblasts(sub.raion, sel) if sel else None)
     await c.message.edit_reply_markup(reply_markup=oblast_kb(sel, lang))
     await c.answer(T(lang, "added" if oblast in sel else "removed", x=i18n.oblast(oblast, lang)))
 

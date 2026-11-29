@@ -5,7 +5,7 @@ import time
 
 import aiohttp
 
-from . import config, i18n, ukrainealarm
+from . import config, i18n, places, ukrainealarm
 
 ACTIVE_URL = "https://api.alerts.in.ua/v1/alerts/active.json"
 
@@ -129,10 +129,6 @@ def _norm(s: str | None) -> str:
     return (s or "").replace(" ", "").lower()
 
 
-def parse_filters(raion: str | None) -> list[str]:
-    return [f.strip().lower() for f in (raion or "").split(",") if f.strip()]
-
-
 def split_oblasts(oblast: str | None) -> list[str]:
     """Области чата хранятся через запятую: «Чернігівська область,Київська область»."""
     return [o.strip() for o in (oblast or "").split(",") if o.strip()]
@@ -141,10 +137,9 @@ def split_oblasts(oblast: str | None) -> list[str]:
 def matches(a: dict, oblast: str | None, raion: str | None) -> bool:
     """Тревога касается подписчика?
 
-    oblast — одна или несколько областей через запятую.
-    Без фильтра района — все тревоги этих областей. С фильтром (через запятую,
-    например «Ніжинський, Бахмацька») — тревоги на всю область плюс те,
-    где фильтр встречается в названии локации или района.
+    oblast — одна или несколько областей через запятую. raion — фильтр
+    районов/громад (формат — в places.py). Тревоги на всю область приходят
+    всегда; область без фильтра получает все свои тревоги.
     """
     obs = split_oblasts(oblast)
     if len(obs) > 1:
@@ -155,11 +150,10 @@ def matches(a: dict, oblast: str | None, raion: str | None) -> bool:
     ob = _norm(obs[0])
     if _norm(a.get("location_oblast")) != ob and _norm(title) != ob:
         return False
-    filters = parse_filters(raion)
-    if not filters or a.get("location_type") == "oblast" or _norm(title) == ob:
+    entries = places.for_oblast(places.parse(raion), obs[0])
+    if not entries or a.get("location_type") == "oblast" or _norm(title) == ob:
         return True
-    hay = f'{title} {a.get("location_raion") or ""}'.lower()
-    return any(f in hay for f in filters)
+    return any(places.match_entry(e, a) for e in entries)
 
 
 def place(a: dict, with_oblast: bool = False, lang: str | None = None) -> str:
