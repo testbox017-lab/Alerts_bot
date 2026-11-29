@@ -5,9 +5,9 @@
 A Telegram bot for Ukraine that tells you, your family or your group chat about:
 
 - 🚨 **air-raid alerts** in a chosen oblast (optionally narrowed down to specific raions/hromadas), from the "Povitriana tryvoha" app API ([ukrainealarm.com](https://api.ukrainealarm.com)) or [alerts.in.ua](https://alerts.in.ua);
-- 💡 **scheduled power outages** for your queue, with a reminder N minutes before the power goes off and comes back. Schedules come from the open data collectors [OE_OUTAGE_DATA](https://github.com/yaroslav2901/OE_OUTAGE_DATA) and [outage-data-ua](https://github.com/Baskerville42/outage-data-ua); for Vinnytsia oblast from [gpv-voe-vinnytsia](https://github.com/vn-progr/gpv-voe-vinnytsia), for Mykolaiv from the official API [off.energy.mk.ua](https://off.energy.mk.ua), for Sumy, Volyn and Kirovohrad from the [Koly Ye](https://github.com/vkardin/koly) collector, for Chernivtsi from the [svitlyachok-data](https://github.com/ABovsh/svitlyachok-data) collector (groups 1–12, scraped from oblenergo.cv.ua). Kherson oblast has no open source: Khersonoblenergo shows schedules only in its personal account.
+- 💡 **scheduled power outages** for your queues (up to 5 oblasts, each with its own queues), with a reminder N minutes before the power goes off and comes back. Schedules come from the open data collectors [OE_OUTAGE_DATA](https://github.com/yaroslav2901/OE_OUTAGE_DATA) and [outage-data-ua](https://github.com/Baskerville42/outage-data-ua); for Vinnytsia oblast from [gpv-voe-vinnytsia](https://github.com/vn-progr/gpv-voe-vinnytsia), for Mykolaiv from the official API [off.energy.mk.ua](https://off.energy.mk.ua), for Sumy, Volyn and Kirovohrad from the [Koly Ye](https://github.com/vkardin/koly) collector, for Chernivtsi from the [svitlyachok-data](https://github.com/ABovsh/svitlyachok-data) collector (groups 1–12, scraped from oblenergo.cv.ua). Kherson oblast has no open source: Khersonoblenergo shows schedules only in its personal account.
 
-Every chat (private or group) picks its own oblast and queue with buttons after `/start`, so people in different regions can use the same bot.
+Every chat (private or group) picks its own oblasts and queues with buttons after `/start`, so people in different regions can use the same bot. Power schedules can be enabled for several oblasts too (up to 5, e.g. home in Chernihiv and family in Kyiv): ⚙️ → 💡 Світло і черги → "➕ Додати область", and each oblast gets up to 5 queues of its own (e.g. home and dacha). Schedules, reminders and the summary come per queue; with several oblasts the oblast is named next to the queue. Manual `/svet` overrides apply to the first power oblast.
 
 Python 3, aiogram 3, SQLite, Docker. Deployed automatically to a VPS by GitHub Actions on every push to `main`.
 
@@ -21,16 +21,16 @@ Every alert carries a level mark, like the colours on alert maps: 🔴 means the
 
 ## Buttons and commands
 
-After `/start` a menu appears at the bottom of the screen: **💡 Power schedule**, **🚨 Alerts now**, **⚙️ Settings** (oblast, queue, reminders, raions, morning summary, quiet hours, language, all with buttons) and **❓ Help**. The bot speaks Ukrainian (default) or Russian: the language is picked on the first `/start` and can be changed per chat in ⚙️ → 🌐 Мова or with `/lang`. Raion and hromada names always stay in Ukrainian, as the alert source gives them. The same actions are available as commands:
+After `/start` a menu appears at the bottom of the screen: **💡 Power schedule**, **🚨 Alerts now**, **⚙️ Settings** (oblasts, queues, reminders, raions, morning summary, quiet hours, language, all with buttons) and **❓ Help**. The bot speaks Ukrainian (default) or Russian: the language is picked on the first `/start` and can be changed per chat in ⚙️ → 🌐 Мова or with `/lang`. Raion and hromada names always stay in Ukrainian, as the alert source gives them. The same actions are available as commands:
 
 | Command | What it does |
 |---|---|
-| `/start` | choose oblast and queue |
+| `/start` | choose oblasts and queues |
 | `/settings` | current settings with "change" buttons |
 | `/status` | active alerts right now |
 | `/raion` | pick raions and hromadas with buttons (⚙️ → 🔎 Райони): oblast → raion → "whole raion" or single hromadas marked ✅; a pick applies only to its own oblast |
 | `/raion Ніжинський, Бахмацька` | the same as text: whole-oblast alerts plus these raions/hromadas in all the chat's oblasts; `/raion clear` for the whole oblast |
-| `/svet` | schedule for today and tomorrow (the "📋 All queues" button shows every queue of the provider) |
+| `/svet` | schedule for today and tomorrow (the "📋 All queues" button shows every queue of the provider; with several oblasts there is one button per oblast) |
 | `/svet 06:00-09:00 15-18` | manual override for today (`/svet zavtra …` for tomorrow, `/svet -` for no outages, `/svet clear` to remove overrides) |
 | `/remind 30` | how many minutes in advance to warn before power goes off and comes back (`0` turns reminders off) |
 | `/stats` | alert statistics for your oblasts: today and the last 7 days (also the "📊 Статистика" button under "🚨 Alerts now") |

@@ -60,8 +60,8 @@ class Sub:
     title: str | None
     oblast: str | None  # одна или несколько через запятую (до 5)
     raion: str | None
-    power: str | None
-    queue: str | None  # одна или несколько через запятую: "1.1,3.2"
+    power: str | None  # поставщики графиков через запятую (до 5), первый — главный: "chernihiv,kyiv"
+    queue: str | None  # очереди с поставщиком: "chernihiv:1.1,kyiv:3.2" (старое "1.1" — у главного)
     remind: int
     summary: str | None = None  # время утренней сводки «07:00» или None — выключена
     quiet: str | None = None    # тихие часы «23:00-07:00» или None
@@ -72,8 +72,34 @@ class Sub:
         return [o for o in (self.oblast or "").split(",") if o]
 
     @property
-    def queues(self) -> list[str]:
-        return [q for q in (self.queue or "").split(",") if q]
+    def powers(self) -> list[str]:
+        return [p for p in (self.power or "").split(",") if p]
+
+    @property
+    def power_queues(self) -> dict[str, list[str]]:
+        """{поставщик: [очереди]} в порядке выбора. Очередь без «поставщик:» — старый
+        формат (до нескольких областей), она относится к главному поставщику."""
+        res: dict[str, list[str]] = {p: [] for p in self.powers}
+        main = self.powers[0] if self.powers else None
+        for e in (self.queue or "").split(","):
+            src, sep, q = e.rpartition(":")
+            src = src if sep else main
+            if q and src in res and q not in res[src]:
+                res[src].append(q)
+        return res
+
+    def queues_of(self, src: str) -> list[str]:
+        return self.power_queues.get(src, [])
+
+    @property
+    def main_power(self) -> str | None:
+        return self.powers[0] if self.powers else None
+
+
+def power_fields(pq: dict[str, list[str]]) -> dict[str, str | None]:
+    """{поставщик: [очереди]} -> поля power/queue для DB.update."""
+    queue = ",".join(f"{src}:{q}" for src, qs in pq.items() for q in qs)
+    return {"power": ",".join(pq) or None, "queue": queue or None}
 
 
 class DB:
@@ -88,7 +114,19 @@ class DB:
                 self.c.execute(f"ALTER TABLE subs ADD COLUMN {name} {decl}")
                 if name == "summary" and config.DEFAULT_SUMMARY:   # сводка включена и старым чатам
                     self.c.execute("UPDATE subs SET summary=?", (config.DEFAULT_SUMMARY,))
+        self._migrate_queues()
         self.c.commit()
+
+    def _migrate_queues(self):
+        """Очереди старого формата «1.1,3.2» (один поставщик на чат) -> «chernihiv:1.1,chernihiv:3.2».
+        Повторный запуск ничего не меняет."""
+        rows = self.c.execute(f"SELECT {SUB_COLS} FROM subs WHERE power IS NOT NULL "
+                              "AND queue IS NOT NULL").fetchall()
+        for r in rows:
+            sub = Sub(*r)
+            fields = power_fields(sub.power_queues)
+            if fields["queue"] != sub.queue:
+                self.c.execute("UPDATE subs SET queue=? WHERE chat_id=?", (fields["queue"], sub.chat_id))
 
     # ----- подписчики -----
     def get(self, chat_id: int) -> Sub | None:
@@ -122,8 +160,8 @@ class DB:
         return [Sub(*r) for r in self.c.execute(f"SELECT {SUB_COLS} FROM subs")]
 
     def used_sources(self) -> set[str]:
-        return {r[0] for r in self.c.execute(
-            "SELECT DISTINCT power FROM subs WHERE power IS NOT NULL")}
+        return {p for (v,) in self.c.execute("SELECT DISTINCT power FROM subs WHERE power IS NOT NULL")
+                for p in v.split(",") if p}
 
     # ----- общие настройки бота (первый источник тревог, владелец) -----
     def setting(self, key: str) -> str | None:
@@ -169,19 +207,29 @@ class DB:
         self.c.commit()
 
     # ----- итоговый график подписчика -----
-    def schedule_for(self, sub: Sub, from_day: str, queue: str | None = None) -> dict[str, list]:
-        """График одной очереди (по умолчанию первой выбранной) с ручными правками чата."""
-        queue = queue or (sub.queues[0] if sub.queues else None)
-        base = self.sched_get(sub.power, queue) if sub.power and queue else {}
-        base.update(self.overrides(sub.chat_id))
+    def schedule_for(self, sub: Sub, from_day: str, src: str | None = None,
+                     queue: str | None = None) -> dict[str, list]:
+        """График одной очереди (по умолчанию первой очереди главного поставщика).
+        Ручные правки /svet действуют только на главного поставщика (или без поставщика)."""
+        if src is None:
+            src = sub.main_power
+        if queue is None and src:
+            queue = (sub.queues_of(src) or [None])[0]
+        base = self.sched_get(src, queue) if src and queue else {}
+        if src in (None, "", sub.main_power):
+            base.update(self.overrides(sub.chat_id))
         return {d: iv for d, iv in sorted(base.items()) if d >= from_day}
 
-    def schedules_for(self, sub: Sub, from_day: str) -> dict[str, dict[str, list]]:
-        """{queue: {day: intervals}} по всем выбранным очередям (без очереди — только ручные)."""
-        if not sub.queues:
-            manual = self.schedule_for(sub, from_day)
-            return {"": manual} if manual else {}
-        return {q: self.schedule_for(sub, from_day, q) for q in sub.queues}
+    def schedules_for(self, sub: Sub, from_day: str) -> dict[tuple[str, str], dict[str, list]]:
+        """{(поставщик, очередь): {day: intervals}} по всем выбранным очередям всех областей.
+        Если у главного поставщика нет очередей, ручные правки — под ключом ("", "")."""
+        res = {(src, q): self.schedule_for(sub, from_day, src, q)
+               for src, qs in sub.power_queues.items() for q in qs}
+        if not sub.queues_of(sub.main_power or ""):
+            manual = self.schedule_for(sub, from_day, "")
+            if manual:
+                res = {("", ""): manual, **res}
+        return res
 
     # ----- напоминания -----
     def was_sent(self, chat_id: int, key: str) -> bool:

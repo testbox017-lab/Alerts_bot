@@ -17,7 +17,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
 
 from . import alerts, backup, config, digest, i18n, places, power, sender, ukrainealarm
 from .config import TZ
-from .db import DB, Sub
+from .db import DB, Sub, power_fields
 from .regions import OBLASTS, POWER_SOURCES, sources_for_oblast
 
 log = logging.getLogger("bot")
@@ -224,29 +224,69 @@ def oblast_kb(selected: list[str], lang: str | None = None) -> InlineKeyboardMar
     return kb(rows)
 
 
-def power_kb(oblasts: list[str], show_all: bool = False, lang: str | None = None) -> InlineKeyboardMarkup:
-    keys = list(POWER_SOURCES) if show_all else \
-        [k for o in oblasts for k in sources_for_oblast(o)]
-    rows = chunk([(POWER_SOURCES[k][0], f"pw:{k}") for k in keys], 2)
-    if not show_all:
-        rows.append([(T(lang, "other_provider"), "pw:*")])
-    rows.append([(T(lang, "no_power"), "pw:-")])
-    return kb(rows)
+MAX_POWER = 5    # областей (поставщиков) с графиком света на чат
+MAX_QUEUES = 5   # очередей в каждой области
 
 
-MAX_QUEUES = 5
+def power_name(src: str) -> str:
+    return POWER_SOURCES[src][0] if src in POWER_SOURCES else src
 
 
-def queue_kb(queues: list[str], selected: list[str], lang: str | None = None) -> InlineKeyboardMarkup:
+def power_oblast(src: str, lang: str | None) -> str:
+    """Область поставщика для людей («Київська область», «м. Київ»)."""
+    return i18n.oblast(POWER_SOURCES[src][2], lang) if src in POWER_SOURCES else src
+
+
+def power_oblast_btn(src: str, lang: str | None) -> str:
+    return i18n.oblast_btn(POWER_SOURCES[src][2], lang) if src in POWER_SOURCES else src
+
+
+def queue_kb(src: str, queues: list[str], selected: list[str], lang: str | None = None) -> InlineKeyboardMarkup:
     per_row = 6 if len(queues) > 20 else 4
-    rows = chunk([(("✅ " if q in selected else "") + q, f"q:{q}") for q in queues], per_row)
-    rows.append([(T(lang, "done_btn"), "qd")])
+    rows = chunk([(("✅ " if q in selected else "") + q, f"q:{src}:{q}") for q in queues], per_row)
+    rows.append([(T(lang, "done_btn"), f"qd:{src}")])
+    rows.append([(T(lang, "pw_remove_btn"), f"pw:rm:{src}")])
     return kb(rows)
 
 
-def queue_label(sub: Sub) -> str:
-    qs = sub.queues
-    return T(sub.lang, "queue_one" if len(qs) == 1 else "queue_many", x=", ".join(qs) or "—")
+def queue_label(lang: str | None, qs: list[str]) -> str:
+    if not qs:
+        return T(lang, "no_queue")
+    return T(lang, "queue_one" if len(qs) == 1 else "queue_many", x=", ".join(qs))
+
+
+def power_home(sub: Sub) -> tuple[str, InlineKeyboardMarkup]:
+    """Экран «Світло і черги»: выбранные области (нажать — сменить очереди), добавить, готово."""
+    lang = sub.lang
+    pq = sub.power_queues
+    rows = [[(power_oblast_btn(src, lang) + ": " + (", ".join(qs) or "—"), f"pw:o:{src}")]
+            for src, qs in pq.items()]
+    if len(pq) < MAX_POWER:
+        rows.append([(T(lang, "pw_add_btn"), "pw:add")])
+    rows.append([(T(lang, "no_power"), "pw:-")])
+    rows.append([(T(lang, "done_btn"), "pw:done")])
+    lines = [T(lang, "pw_item", oblast=power_oblast(src, lang), name=power_name(src),
+               queues=queue_label(lang, qs)) for src, qs in pq.items()]
+    return T(lang, "pw_home", n=MAX_POWER) + "\n\n" + "\n".join(lines), kb(rows)
+
+
+def power_add(sub: Sub, show_all: bool = False) -> tuple[str, InlineKeyboardMarkup]:
+    """Выбор области для графика: сначала области тревог чата, «Інша область…» — все."""
+    lang = sub.lang
+    chosen = sub.powers
+    suggested = [k for o in sub.oblasts for k in sources_for_oblast(o) if k not in chosen]
+    if not suggested:
+        show_all = True
+    keys = [k for o in OBLASTS for k in sources_for_oblast(o)] if show_all else suggested
+    rows = chunk([(("✅ " if k in chosen else "") + power_oblast_btn(k, lang), f"pw:k:{k}") for k in keys], 2)
+    if not show_all:
+        rows.append([(T(lang, "other_provider"), "pw:all")])
+    rows.append([(T(lang, "rn_back_btn"), "pw:home")] if chosen else [(T(lang, "no_power"), "pw:-")])
+    return T(lang, "whose_power"), kb(rows)
+
+
+def power_entry(sub: Sub) -> tuple[str, InlineKeyboardMarkup]:
+    return power_home(sub) if sub.powers else power_add(sub)
 
 
 def describe(sub: Sub) -> str:
@@ -255,9 +295,14 @@ def describe(sub: Sub) -> str:
     lines = [T(lang, "d_oblast" if len(obs) <= 1 else "d_oblasts", x=names)]
     if sub.raion:
         lines.append(T(lang, "d_raion", x=places.describe(sub.raion, obs, lang)))
-    if sub.power:
-        name = POWER_SOURCES[sub.power][0] if sub.power in POWER_SOURCES else sub.power
-        lines.append(T(lang, "d_power", name=name, queues=queue_label(sub)))
+    pq = sub.power_queues
+    if len(pq) == 1:
+        src, qs = next(iter(pq.items()))
+        lines.append(T(lang, "d_power", name=power_name(src), queues=queue_label(lang, qs)))
+    elif pq:
+        lines.append(T(lang, "d_power_many") + "\n" + "\n".join(
+            T(lang, "pw_item", oblast=power_oblast(src, lang), name=power_name(src),
+              queues=queue_label(lang, qs)) for src, qs in pq.items()))
     else:
         lines.append(T(lang, "d_power_off"))
     lines.append(T(lang, "d_remind", n=sub.remind) if sub.remind else T(lang, "d_remind_off"))
@@ -286,12 +331,12 @@ def stats_kb(days: int, lang: str | None = None) -> InlineKeyboardMarkup:
 def summary_text(sub: Sub, now: datetime) -> str:
     day, lang = now.date().isoformat(), sub.lang
     parts = [T(lang, "morning", d=f"{now:%d.%m}")]
-    if sub.power or db.overrides(sub.chat_id):
+    if sub.powers or db.overrides(sub.chat_id):
         per_queue = db.schedules_for(sub, day)
         if not per_queue:
             parts.append(T(lang, "no_sched_today"))
-        for q, by_day in per_queue.items():
-            tag = T(lang, "tag_queue", q=q) if q else ""
+        for (src, q), by_day in per_queue.items():
+            tag = queue_tag(sub, src, q)
             if day not in by_day:
                 parts.append(T(lang, "sched_q_none", tag=tag))
             else:
@@ -317,7 +362,7 @@ async def summary_loop():
             key = f"summary|{day}"
             if not digest.summary_due(sub.summary, now) or db.was_sent(sub.chat_id, key):
                 continue
-            if not sub.oblasts and not sub.power:
+            if not sub.oblasts and not sub.powers:
                 continue
             try:
                 text = summary_text(sub, now)
@@ -332,21 +377,38 @@ async def summary_loop():
         await asyncio.sleep(30)
 
 
+def queue_tag(sub: Sub, src: str, q: str) -> str:
+    """Подпись очереди в сводке и напоминаниях: « (черга 1.1)» или, если областей
+    с графиком несколько, « (Київська область, черга 1.1)»."""
+    if not q:
+        return ""
+    if len(sub.powers) > 1:
+        return T(sub.lang, "tag_ob_queue", oblast=power_oblast(src, sub.lang), q=q)
+    return T(sub.lang, "tag_queue", q=q)
+
+
 def svet_kb(sub: Sub) -> InlineKeyboardMarkup | None:
-    return kb([[(T(sub.lang, "all_queues_btn"), "all:0")]]) if sub.power else None
+    srcs = sub.powers
+    if not srcs:
+        return None
+    if len(srcs) == 1:
+        return kb([[(T(sub.lang, "all_queues_btn"), f"all:{srcs[0]}:0")]])
+    return kb(chunk([(T(sub.lang, "all_queues_ob_btn", x=power_oblast_btn(src, sub.lang)), f"all:{src}:0")
+                     for src in srcs], 2))
 
 
-def all_queues_text(sub: Sub, offset: int) -> str:
+def all_queues_text(sub: Sub, src: str, offset: int) -> str:
     lang = sub.lang
     day = (datetime.now(TZ).date() + timedelta(days=offset)).isoformat()
-    data = db.sched_day(sub.power, day)
-    title = f"📋 {POWER_SOURCES[sub.power][0]}, {T(lang, 'today' if offset == 0 else 'tomorrow')} "
+    data = db.sched_day(src, day)
+    title = f"📋 {power_name(src)}, {T(lang, 'today' if offset == 0 else 'tomorrow')} "
     if not data:
         return title + f"({power.fmt_day(day, [])[:5]}): " + T(lang, "no_sched_yet")
+    mine = sub.queues_of(src)
     lines = []
     for q in sorted(data, key=power.queue_sort_key):
         body = ", ".join(f"{a}–{b}" for a, b in data[q]) or T(lang, "no_outages")
-        mark = "👉 " if q in sub.queues else ""
+        mark = "👉 " if q in mine else ""
         lines.append(f"{mark}{q}: {body}")
     return title + f"({power.fmt_day(day, [])[:5]})\n" + "\n".join(lines)
 
@@ -357,14 +419,26 @@ def schedule_text(sub: Sub) -> str:
     if not any(per_queue.values()):
         return T(lang, "sched_unknown")
     manual = db.overrides(sub.chat_id)
+    main_src = sub.main_power or ""
 
-    def lines(data: dict) -> list[str]:
-        return [power.fmt_day(d, iv, lang) + (" ✍️" if d in manual else "") for d, iv in data.items()]
+    def lines(src: str, data: dict) -> list[str]:
+        mine = src in ("", main_src)   # ручные правки — только у главной области
+        return [power.fmt_day(d, iv, lang) + (" ✍️" if mine and d in manual else "") for d, iv in data.items()]
 
     if len(per_queue) == 1:
-        return T(lang, "outages") + ":\n" + "\n".join(lines(next(iter(per_queue.values()))))
-    parts = [T(lang, "queue_title", q=q) + ":\n" + ("\n".join(lines(data)) or T(lang, "no_sched_yet"))
-             for q, data in per_queue.items()]
+        (src, _), data = next(iter(per_queue.items()))
+        return T(lang, "outages") + ":\n" + "\n".join(lines(src, data))
+    many_ob = len(sub.powers) > 1
+
+    def title(src: str, q: str) -> str:
+        if not q:
+            return T(lang, "manual_title")
+        if many_ob:
+            return T(lang, "ob_queue_title", oblast=power_oblast(src, lang), q=q)
+        return T(lang, "queue_title", q=q)
+
+    parts = [title(src, q) + ":\n" + ("\n".join(lines(src, data)) or T(lang, "no_sched_yet"))
+             for (src, q), data in per_queue.items()]
     return T(lang, "outages") + "\n\n" + "\n\n".join(parts)
 
 
@@ -404,7 +478,7 @@ async def check_power_health(src: str):
     log.warning("power source %s health: %s -> %s", src, was, problem)
     args = (problem, POWER_SOURCES[src][0], power_updated_at.get(src), POWER_SITES.get(src))
     await send_many([(sub.chat_id, power.fmt_health(*args, sub.lang))
-                     for sub in db.all() if sub.power == src])
+                     for sub in db.all() if src in sub.powers])
 
 
 async def power_loop():
@@ -424,17 +498,20 @@ async def power_loop():
             upd = source_cache[src][1]
             items = []
             for sub in db.all():
-                mine = [q for q in sub.queues if q in changed] if sub.power == src else []
+                mine = [q for q in sub.queues_of(src) if q in changed]
                 if not mine:
                     continue
-                manual = db.overrides(sub.chat_id)
+                # ручные правки /svet действуют только на главную область чата
+                manual = db.overrides(sub.chat_id) if src == sub.main_power else {}
+                many_ob = len(sub.powers) > 1
                 for q in mine:
                     sched = db.sched_get(src, q)
                     lines = [power.fmt_day(d, sched[d], sub.lang) for d in sorted(changed[q])]
                     note = "\n" + T(sub.lang, "manual_note") if \
                         any(d in manual for d in changed[q]) else ""
-                    items.append((sub.chat_id, T(sub.lang, "sched_updated", q=q, upd=upd) + "\n"
-                                  + "\n".join(lines) + note))
+                    head = T(sub.lang, "sched_updated_ob", oblast=power_oblast(src, sub.lang), q=q, upd=upd) \
+                        if many_ob else T(sub.lang, "sched_updated", q=q, upd=upd)
+                    items.append((sub.chat_id, head + "\n" + "\n".join(lines) + note))
             await send_many(items)
         await asyncio.sleep(config.POWER_POLL_SECONDS)
 
@@ -449,14 +526,17 @@ async def reminder_loop():
                 continue
             per_queue = db.schedules_for(sub, since)
             many = len(per_queue) > 1
-            for q, by_day in per_queue.items():
+            for (src, q), by_day in per_queue.items():
+                # ключ для очередей главной области — как до нескольких областей,
+                # чтобы после обновления не пришло повторное напоминание
+                qkey = q if src in ("", sub.main_power) else f"{src}:{q}"
                 for key, kind, t in power.due_reminders(by_day, now, sub.remind):
-                    key = f"{q}|{key}" if many else key
+                    key = f"{qkey}|{key}" if many else key
                     if db.was_sent(sub.chat_id, key):
                         continue
                     left = max(0, round((t - now).total_seconds() / 60))
                     hhmm = f"{t:%H:%M}"
-                    tag = T(sub.lang, "tag_queue", q=q) if many else ""
+                    tag = queue_tag(sub, src, q) if many else ""
                     text = T(sub.lang, "remind_off_msg" if kind == "off" else "remind_on_msg",
                              left=left, hhmm=hhmm, tag=tag)
                     db.mark_sent(sub.chat_id, key, t.date().isoformat(), commit=False)
@@ -880,19 +960,24 @@ async def cb_set(c: CallbackQuery):
         text, markup = await raion_entry(sub)
         await c.message.edit_text(text, reply_markup=markup)
     else:
-        await c.message.edit_text(T(lang, "whose_power"), reply_markup=power_kb(sub.oblasts, lang=lang))
+        text, markup = power_entry(sub)
+        await c.message.edit_text(text, reply_markup=markup)
     await c.answer()
 
 
 @dp.callback_query(F.data.startswith("all:"))
 async def cb_all_queues(c: CallbackQuery):
     sub = db.get(c.message.chat.id)
-    if not sub or not sub.power:
+    parts = c.data.split(":")[1:]
+    # старые сообщения: «all:0» — главная область чата
+    src = parts[0] if len(parts) > 1 else (sub.main_power if sub else None)
+    if not sub or src not in POWER_SOURCES:
         return await c.answer(T(sub.lang if sub else None, "need_provider_settings"), show_alert=True)
-    offset = int(c.data[4:])
-    other = (T(sub.lang, "tomorrow_btn"), "all:1") if offset == 0 else (T(sub.lang, "today_btn"), "all:0")
+    offset = 1 if parts[-1] == "1" else 0
+    other = (T(sub.lang, "tomorrow_btn"), f"all:{src}:1") if offset == 0 else \
+        (T(sub.lang, "today_btn"), f"all:{src}:0")
     try:
-        await c.message.edit_text(all_queues_text(sub, offset), reply_markup=kb([[other]]))
+        await c.message.edit_text(all_queues_text(sub, src, offset), reply_markup=kb([[other]]))
     except TelegramBadRequest:  # текст не изменился
         pass
     await c.answer()
@@ -1132,39 +1217,95 @@ async def cb_oblast_done(c: CallbackQuery):
     if not sub or not sub.oblasts:
         return await c.answer(T(sub.lang if sub else None, "pick_oblast"), show_alert=True)
     names = ", ".join(i18n.oblast(o, sub.lang) for o in sub.oblasts)
-    await c.message.edit_text(f"📍 {names}\n\n" + T(sub.lang, "whose_power"),
-                              reply_markup=power_kb(sub.oblasts, lang=sub.lang))
+    text, markup = power_entry(sub)
+    await c.message.edit_text(f"📍 {names}\n\n" + text, reply_markup=markup)
     await c.answer()
+
+
+async def source_queues(src: str, refresh: bool = True) -> list[str]:
+    """Очереди поставщика (загружаем источник, если ещё не загружен или refresh)."""
+    if refresh or src not in source_cache:
+        try:
+            await refresh_source(src)
+        except Exception as e:  # noqa: BLE001
+            log.warning("source %s: %s", src, e)
+    return sorted(source_cache.get(src, ({}, ""))[0], key=power.queue_sort_key)
+
+
+def queue_screen(sub: Sub, src: str, queues: list[str]) -> tuple[str, InlineKeyboardMarkup]:
+    lang = sub.lang
+    head = f"📍 {power_oblast(src, lang)}\n" if len(sub.powers) > 1 else ""
+    return (head + T(lang, "queue_prompt", name=power_name(src), n=MAX_QUEUES),
+            queue_kb(src, queues or sub.queues_of(src), sub.queues_of(src), lang))
+
+
+async def finish_power(c: CallbackQuery, sub: Sub):
+    await c.message.edit_text(T(sub.lang, "done") + "\n\n" + describe(sub) + "\n\n" + schedule_text(sub),
+                              reply_markup=svet_kb(sub))
+    await reply(c.message, T(sub.lang, "menu_below"))
+
+
+async def edit(c: CallbackQuery, text: str, markup: InlineKeyboardMarkup | None):
+    try:
+        await c.message.edit_text(text, reply_markup=markup)
+    except TelegramBadRequest:   # текст и кнопки не изменились
+        pass
 
 
 @dp.callback_query(F.data.startswith("pw:"))
 async def cb_power(c: CallbackQuery):
+    """Графики света: pw:home, pw:add, pw:all, pw:k:<src> (добавить область), pw:o:<src>
+    (очереди области), pw:rm:<src>, pw:-, pw:done. Старые кнопки: pw:<src>, pw:*."""
     if not await cb_guard(c):
         return
     chat_id = c.message.chat.id
     sub = db.get(chat_id) or db.ensure(chat_id, c.message.chat.title)
     lang = sub.lang
-    key = c.data[3:]
-    if key == "*":
-        await c.message.edit_text(T(lang, "pick_provider"), reply_markup=power_kb(sub.oblasts, True, lang))
+    act, _, src = c.data[3:].partition(":")
+    if act in POWER_SOURCES:   # кнопка старого вида pw:<src>
+        act, src = "k", act
+    if act == "*":
+        act = "all"
+    pq = sub.power_queues
+    if act in ("add", "all"):
+        await edit(c, *power_add(sub, act == "all"))
         return await c.answer()
-    if key == "-":
+    if act == "-":
         db.update(chat_id, power=None, queue=None)
         await c.message.edit_text(T(lang, "done") + "\n\n" + describe(db.get(chat_id)))
         await reply(c.message, T(lang, "menu_below"))
         return await c.answer()
-    await c.answer(T(lang, "loading"))
-    try:
-        await refresh_source(key)
-    except Exception as e:  # noqa: BLE001
-        log.warning("source %s: %s", key, e)
-    queues = sorted(source_cache.get(key, ({}, ""))[0], key=power.queue_sort_key)
-    if not queues:
-        return await c.message.edit_text(T(lang, "load_failed"))
-    keep = [q for q in sub.queues if q in queues] if sub.power == key else []
-    db.update(chat_id, power=key, queue=",".join(keep) or None)
-    await c.message.edit_text(T(lang, "queue_prompt", name=POWER_SOURCES[key][0], n=MAX_QUEUES),
-                              reply_markup=queue_kb(queues, keep, lang))
+    if act == "done":
+        empty = [s for s, qs in pq.items() if not qs]
+        if empty:
+            return await c.answer(T(lang, "pick_queue_for", x=power_oblast(empty[0], lang)), show_alert=True)
+        await finish_power(c, sub)
+        return await c.answer()
+    if act == "rm" and src in pq:
+        del pq[src]
+        db.update(chat_id, **power_fields(pq))
+        sub = db.get(chat_id)
+        await edit(c, *power_entry(sub))
+        return await c.answer(T(lang, "removed", x=power_oblast(src, lang)))
+    if act in ("k", "o") and src in POWER_SOURCES:
+        if src not in pq and len(pq) >= MAX_POWER:
+            return await c.answer(T(lang, "max_power", n=MAX_POWER), show_alert=True)
+        await c.answer(T(lang, "loading"))
+        queues = await source_queues(src, refresh=act == "k" or src not in source_cache)
+        if not queues and src not in pq:
+            back = [[(T(lang, "rn_back_btn"), "pw:home" if pq else "pw:add")]]
+            return await edit(c, T(lang, "load_failed"), kb(back))
+        if src not in pq:
+            pq[src] = []
+            db.update(chat_id, **power_fields(pq))
+        else:   # очереди, которых больше нет у поставщика, убираем
+            keep = [q for q in pq[src] if q in queues] if queues else pq[src]
+            if keep != pq[src]:
+                pq[src] = keep
+                db.update(chat_id, **power_fields(pq))
+        return await edit(c, *queue_screen(db.get(chat_id), src, queues))
+    await edit(c, *power_entry(sub))   # pw:home и всё непонятное
+    await c.answer()
 
 
 @dp.callback_query(F.data.startswith("q:"))
@@ -1173,11 +1314,13 @@ async def cb_queue(c: CallbackQuery):
         return
     chat_id = c.message.chat.id
     sub = db.get(chat_id)
-    if not sub or not sub.power:
-        return await c.answer(T(sub.lang if sub else None, "need_provider"), show_alert=True)
-    lang = sub.lang
-    q = c.data[2:]
-    sel = sub.queues
+    lang = sub.lang if sub else None
+    src, _, q = c.data[2:].rpartition(":")
+    src = src or (sub.main_power if sub else None)   # старая кнопка «q:1.1» — главная область
+    pq = sub.power_queues if sub else {}
+    if src not in pq:
+        return await c.answer(T(lang, "need_provider"), show_alert=True)
+    sel = pq[src]
     if q in sel:
         sel.remove(q)
     elif len(sel) >= MAX_QUEUES:
@@ -1185,27 +1328,25 @@ async def cb_queue(c: CallbackQuery):
     else:
         sel.append(q)
     sel.sort(key=power.queue_sort_key)
-    db.update(chat_id, queue=",".join(sel) or None)
-    if sub.power not in source_cache:
-        try:
-            await refresh_source(sub.power)
-        except Exception as e:  # noqa: BLE001
-            log.warning("source %s: %s", sub.power, e)
-    queues = sorted(source_cache.get(sub.power, ({}, ""))[0], key=power.queue_sort_key) or sel
-    await c.message.edit_reply_markup(reply_markup=queue_kb(queues, sel, lang))
+    db.update(chat_id, **power_fields(pq))
+    queues = await source_queues(src, refresh=False) or sel
+    await c.message.edit_reply_markup(reply_markup=queue_kb(src, queues, sel, lang))
     await c.answer(T(lang, "added" if q in sel else "removed", x=q))
 
 
-@dp.callback_query(F.data == "qd")
+@dp.callback_query(F.data.startswith("qd"))
 async def cb_queue_done(c: CallbackQuery):
     if not await cb_guard(c):
         return
     sub = db.get(c.message.chat.id)
-    if not sub or not sub.queues:
-        return await c.answer(T(sub.lang if sub else None, "pick_queue"), show_alert=True)
-    await c.message.edit_text(T(sub.lang, "done") + "\n\n" + describe(sub) + "\n\n" + schedule_text(sub),
-                              reply_markup=svet_kb(sub))
-    await reply(c.message, T(sub.lang, "menu_below"))
+    lang = sub.lang if sub else None
+    src = c.data[3:] or (sub.main_power if sub else None)   # «qd» — старая кнопка
+    if not sub or not sub.queues_of(src or ""):
+        return await c.answer(T(lang, "pick_queue"), show_alert=True)
+    if c.data == "qd":
+        await finish_power(c, sub)
+    else:   # к списку областей: можно добавить ещё одну или нажать «Готово»
+        await edit(c, *power_home(sub))
     await c.answer()
 
 
