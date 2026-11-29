@@ -93,7 +93,7 @@ def test_screens(monkeypatch):
     oi = OBLASTS.index(CH)
     text, mk = main.raion_oblast(main.db.get(1), tree, oi)
     labels = [b.text for row in mk.inline_keyboard for b in row]
-    assert labels == ["Корюківський район", "Ніжинський район", "⬅️ Налаштування"]
+    assert labels == ["Корюківський район", "Ніжинський район", "⬅️ Назад"]
     main.db.update(1, raion=places.toggle(None, CH, "Ніжинський район", "Бахмацька територіальна громада"))
     sub = main.db.get(1)
     _, mk = main.raion_oblast(sub, tree, oi)
@@ -137,9 +137,12 @@ def test_callback_flow(monkeypatch):
         return c
 
     c = press("rn:home")
-    assert [b.text for row in c.edits[0][1].inline_keyboard for b in row][:2] == ["Чернігівська", "Київська"]
+    assert [b.text for row in c.edits[0][1].inline_keyboard for b in row] == \
+        ["Чернігівська: вся область", "Київська: вся область", "✏️ Змінити області", "Готово ✔️"]
     press(f"rn:h:{oi}:1:0:0")                       # Бахмацька
     assert main.db.get(1).raion == f"{CH}/Ніжинський район/Бахмацька територіальна громада"
+    c = press("rn:home")
+    assert c.edits[0][1].inline_keyboard[0][0].text == "Чернігівська: Бахмацька громада"
     press(f"rn:t:{oi}:1:0")                         # весь район вместо отдельных громад
     assert main.db.get(1).raion == f"{CH}/Ніжинський район"
     c = press(f"rn:h:{oi}:1:1:0")                   # громада при выбранном районе — подсказка
@@ -148,3 +151,18 @@ def test_callback_flow(monkeypatch):
     assert main.db.get(1).raion is None
     c = press(f"rn:r:{oi}:9:0")                     # устаревший индекс — назад к районам
     assert "Ніжинський район" in [b.text for row in c.edits[0][1].inline_keyboard for b in row]
+
+
+def test_settings_single_button_for_oblasts_and_raions(monkeypatch):
+    monkeypatch.setattr(main, "db", DB(":memory:"), raising=False)
+    main.db.ensure(1, "t")
+    main.db.update(1, oblast=CH)
+    datas = [b.callback_data for row in main.settings_kb().inline_keyboard for b in row]
+    assert "set:ob" in datas and "set:rn" not in datas
+    c = FakeCb("rn:ob")                              # ✏️ Змінити області
+    asyncio.run(main.cb_raion(c))
+    mk = c.edits[0][1]
+    assert mk.inline_keyboard[-1][0].callback_data == "obd:s"
+    c = FakeCb("obd:s")                              # Готово — назад к областям и районам
+    asyncio.run(main.cb_oblast_done(c))
+    assert c.edits[0][1].inline_keyboard[0][0].text == "Чернігівська: вся область"

@@ -155,9 +155,8 @@ QUIET_CHOICES = ["22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-07:00"]
 
 def settings_kb(owner: bool = False, lang: str | None = None) -> InlineKeyboardMarkup:
     rows = [[(T(lang, "set_oblast"), "set:ob"), (T(lang, "set_power"), "set:pw")],
-            [(T(lang, "set_remind"), "set:rm"), (T(lang, "set_raion"), "set:rn")],
-            [(T(lang, "set_summary"), "set:sm"), (T(lang, "set_quiet"), "set:qt")],
-            [(T(lang, "lang_btn"), "set:lg")]]
+            [(T(lang, "set_remind"), "set:rm"), (T(lang, "set_summary"), "set:sm")],
+            [(T(lang, "set_quiet"), "set:qt"), (T(lang, "lang_btn"), "set:lg")]]
     if owner:   # источник общий для всех чатов — кнопка только владельцу бота
         rows[-1].append((T(lang, "set_source"), "src:menu"))
     return kb(rows)
@@ -216,11 +215,12 @@ def oblast_prompt(lang: str | None) -> str:
     return T(lang, "oblast_prompt", n=MAX_OBLASTS)
 
 
-def oblast_kb(selected: list[str], lang: str | None = None) -> InlineKeyboardMarkup:
+def oblast_kb(selected: list[str], lang: str | None = None, where: str = "") -> InlineKeyboardMarkup:
+    """where="s" — открыт из «Області й райони»: «Готово» возвращает туда, а не к свету."""
     btns = [(("✅ " if o in selected else "") + i18n.oblast_btn(o, lang), f"ob:{i}")
             for i, o in enumerate(OBLASTS)]
     rows = chunk(btns, 2)
-    rows.append([(T(lang, "done_btn"), "obd")])
+    rows.append([(T(lang, "done_btn"), "obd" + (":s" if where else ""))])
     return kb(rows)
 
 
@@ -944,8 +944,12 @@ async def cb_set(c: CallbackQuery):
         return
     sub = db.get(c.message.chat.id)
     lang = sub.lang if sub else None
-    if c.data == "set:ob" or not sub:
-        await c.message.edit_text(oblast_prompt(lang), reply_markup=oblast_kb(sub.oblasts if sub else [], lang))
+    if not sub or (c.data == "set:ob" and not sub.oblasts):
+        await c.message.edit_text(oblast_prompt(lang),
+                                  reply_markup=oblast_kb(sub.oblasts if sub else [], lang, "s" if sub else ""))
+    elif c.data in ("set:ob", "set:rn"):   # set:rn — старые сообщения с кнопкой «Райони»
+        text, markup = raion_home(sub)
+        await c.message.edit_text(text, reply_markup=markup)
     elif c.data == "set:lg":
         await c.message.edit_text(T(None, "lang_pick"), reply_markup=lang_kb("s"))
     elif c.data == "set:rm":
@@ -956,9 +960,6 @@ async def cb_set(c: CallbackQuery):
         await c.message.edit_text(summary_prompt(sub), reply_markup=summary_kb(lang))
     elif c.data == "set:qt":
         await c.message.edit_text(quiet_prompt(sub), reply_markup=quiet_kb(lang))
-    elif c.data == "set:rn":
-        text, markup = await raion_entry(sub)
-        await c.message.edit_text(text, reply_markup=markup)
     else:
         text, markup = power_entry(sub)
         await c.message.edit_text(text, reply_markup=markup)
@@ -1050,12 +1051,14 @@ def raion_home(sub: Sub) -> tuple[str, InlineKeyboardMarkup]:
     lang = sub.lang
     rows = []
     for o in sub.oblasts:
-        n = len(places.selected(sub.raion, o))
-        rows.append([(i18n.oblast_btn(o, lang) + (f" ({n})" if n else ""), f"rn:o:{OBLASTS.index(o)}")])
+        names = [places.short(e.hromada or e.raion) for e in places.selected(sub.raion, o)]
+        rows.append([(i18n.oblast_btn(o, lang) + ": " + (", ".join(names) or T(lang, "whole_oblast")),
+                      f"rn:o:{OBLASTS.index(o)}")])
+    rows.append([(T(lang, "rn_oblasts_btn"), "rn:ob")])
     if sub.raion:
         rows.append([(T(lang, "rn_clear_all_btn"), "rn:clear")])
-    rows.append([(T(lang, "rn_settings_btn"), "rn:back")])
-    return T(lang, "rn_home", x=places.describe(sub.raion, sub.oblasts, lang)), kb(rows)
+    rows.append([(T(lang, "done_btn"), "rn:back")])
+    return T(lang, "rn_home", n=MAX_OBLASTS) + typed_note(sub), kb(rows)
 
 
 def typed_note(sub: Sub) -> str:
@@ -1065,7 +1068,7 @@ def typed_note(sub: Sub) -> str:
 
 def raion_oblast(sub: Sub, tree: places.Tree, oi: int) -> tuple[str, InlineKeyboardMarkup]:
     lang, ob = sub.lang, OBLASTS[oi]
-    back = (T(lang, "rn_back_btn"), "rn:home") if len(sub.oblasts) > 1 else (T(lang, "rn_settings_btn"), "rn:back")
+    back = (T(lang, "rn_back_btn"), "rn:home")
     raions = places.raion_list(tree, ob)
     if not raions:
         return T(lang, "rn_no_raions", oblast=i18n.oblast(ob, lang)), kb([[back]])
@@ -1113,14 +1116,9 @@ def raion_hromadas(sub: Sub, tree: places.Tree, oi: int, ri: int,
 
 
 async def raion_entry(sub: Sub) -> tuple[str, InlineKeyboardMarkup]:
-    """Первый экран: одна область — сразу её районы, несколько — список областей."""
+    """Экран «Області й райони»; без областей — сразу выбор областей."""
     if not sub.oblasts:
-        return T(sub.lang, "need_oblast"), kb([[(T(sub.lang, "rn_settings_btn"), "rn:back")]])
-    if len(sub.oblasts) == 1:
-        tree = await region_tree()
-        if tree is None:
-            return T(sub.lang, "rn_no_tree"), kb([[(T(sub.lang, "rn_settings_btn"), "rn:back")]])
-        return raion_oblast(sub, tree, OBLASTS.index(sub.oblasts[0]))
+        return oblast_prompt(sub.lang), oblast_kb([], sub.lang, "s")
     return raion_home(sub)
 
 
@@ -1147,6 +1145,8 @@ async def cb_raion(c: CallbackQuery):
         note = T(lang, "whole_oblast_btn")
     elif act == "home":
         text, markup = raion_home(sub)
+    elif act == "ob":
+        text, markup = oblast_prompt(lang), oblast_kb(sub.oblasts, lang, "s")
     else:
         nums = [int(x) for x in parts[1:]]
         oi = nums[0]
@@ -1205,17 +1205,23 @@ async def cb_oblast(c: CallbackQuery):
         sel.append(oblast)
     db.update(chat.id, oblast=",".join(sel) or None,
               raion=places.keep_oblasts(sub.raion, sel) if sel else None)
-    await c.message.edit_reply_markup(reply_markup=oblast_kb(sel, lang))
+    where = "s" if c.message.reply_markup and any(
+        b.callback_data == "obd:s" for row in c.message.reply_markup.inline_keyboard for b in row) else ""
+    await c.message.edit_reply_markup(reply_markup=oblast_kb(sel, lang, where))
     await c.answer(T(lang, "added" if oblast in sel else "removed", x=i18n.oblast(oblast, lang)))
 
 
-@dp.callback_query(F.data == "obd")
+@dp.callback_query(F.data.startswith("obd"))
 async def cb_oblast_done(c: CallbackQuery):
     if not await cb_guard(c):
         return
     sub = db.get(c.message.chat.id)
     if not sub or not sub.oblasts:
         return await c.answer(T(sub.lang if sub else None, "pick_oblast"), show_alert=True)
+    if c.data == "obd:s":   # из настроек — назад к областям и районам
+        text, markup = raion_home(sub)
+        await c.message.edit_text(text, reply_markup=markup)
+        return await c.answer()
     names = ", ".join(i18n.oblast(o, sub.lang) for o in sub.oblasts)
     text, markup = power_entry(sub)
     await c.message.edit_text(f"📍 {names}\n\n" + text, reply_markup=markup)
