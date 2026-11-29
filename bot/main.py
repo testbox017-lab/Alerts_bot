@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import aiohttp
 from aiogram import Bot, Dispatcher, F
@@ -15,7 +16,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile)
 
-from . import alerts, backup, config, digest, i18n, places, power, sender, ukrainealarm
+from . import alerts, backup, config, digest, health, i18n, places, power, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub, power_fields
 from .regions import OBLASTS, POWER_SOURCES, sources_for_oblast
@@ -31,6 +32,10 @@ source_cache: dict[str, tuple[dict, str]] = {}
 power_ok_at: dict[str, datetime] = {}
 power_updated_at: dict[str, datetime | None] = {}
 power_problem: dict[str, str | None] = {}
+power_probe: dict[str, health.Probe] = {}   # последний запрос к источнику графика (код, мс)
+STARTED = time.monotonic()                  # для аптайма в проверке связи
+# последний оборот фоновых циклов (time.monotonic) — по нему видно, что рассылки не зависли
+beats: dict[str, float] = {}
 # официальные страницы графиков, на которые отправляем при проблемах с источником
 POWER_SITES = {"chernihiv": "https://chernihivoblenergo.com.ua/blackouts",
                "chernivtsi": "https://oblenergo.cv.ua/shutdowns/"}
@@ -156,7 +161,8 @@ QUIET_CHOICES = ["22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-07:00"]
 def settings_kb(owner: bool = False, lang: str | None = None) -> InlineKeyboardMarkup:
     rows = [[(T(lang, "set_oblast"), "set:ob"), (T(lang, "set_power"), "set:pw")],
             [(T(lang, "set_remind"), "set:rm"), (T(lang, "set_summary"), "set:sm")],
-            [(T(lang, "set_quiet"), "set:qt"), (T(lang, "lang_btn"), "set:lg")]]
+            [(T(lang, "set_quiet"), "set:qt"), (T(lang, "lang_btn"), "set:lg")],
+            [(T(lang, "set_check"), "hc:run")]]
     if owner:   # источник общий для всех чатов — кнопка только владельцу бота
         rows[-1].append((T(lang, "set_source"), "src:menu"))
     return kb(rows)
@@ -355,6 +361,7 @@ def summary_text(sub: Sub, now: datetime) -> str:
 
 async def summary_loop():
     while True:
+        beats["summary"] = time.monotonic()
         now = datetime.now(TZ)
         day = now.date().isoformat()
         items = []
@@ -445,7 +452,13 @@ def schedule_text(sub: Sub) -> str:
 # ---------- источники графиков ----------
 async def refresh_source(src: str) -> dict[str, list[str]]:
     """Загружает источник, сохраняет в БД. Возвращает {queue: [изменённые дни]}."""
-    data, upd, updated_at = await power.fetch_source(http, POWER_SOURCES[src][1])
+    t0 = time.perf_counter()
+    try:
+        data, upd, updated_at = await power.fetch_source(http, POWER_SOURCES[src][1])
+    except Exception as e:
+        power_probe[src] = health.failed(t0, e)
+        raise
+    power_probe[src] = health.passed(t0)
     source_cache[src] = (data, upd)
     power_ok_at[src] = datetime.now(TZ)
     power_updated_at[src] = updated_at
@@ -483,6 +496,7 @@ async def check_power_health(src: str):
 
 async def power_loop():
     while True:
+        beats["power"] = time.monotonic()
         db.cleanup((datetime.now(TZ).date() - timedelta(days=1)).isoformat())
         # источник могли убрать из regions.py, а в БД он остался — пропускаем
         for src in db.used_sources() & POWER_SOURCES.keys():
@@ -518,6 +532,7 @@ async def power_loop():
 
 async def reminder_loop():
     while True:
+        beats["reminder"] = time.monotonic()
         now = datetime.now(TZ)
         since = (now.date() - timedelta(days=1)).isoformat()
         items = []
@@ -568,6 +583,7 @@ async def alerts_loop():
     known: dict[str, dict] | None = None
     seen = db.setting("alerts_seen")   # последний опрос до перезапуска — для журнала тревог
     while True:
+        beats["alerts"] = time.monotonic()
         try:
             current = await fetch_alerts()
             last_alerts, last_alerts_at = current, time.monotonic()
@@ -1356,6 +1372,147 @@ async def cb_queue_done(c: CallbackQuery):
     await c.answer()
 
 
+# ---------- проверка связи ----------
+# источник тревог, который сейчас не опрашивается, спрашиваем заново не чаще этого
+# (ключ ukrainealarm пускает ~1 запрос в минуту — для него реже)
+PING_REUSE = {"ukrainealarm": 300}
+PING_REUSE_DEFAULT = 60
+# цикл «завис», если не делал оборот дольше: период × 2 + минута (у напоминаний и
+# сводки период с запасом — большая рассылка идёт внутри оборота)
+LOOP_PERIOD = {"alerts": lambda: alerts.poll_seconds(), "reminder": lambda: 150,
+               "summary": lambda: 150, "power": lambda: config.POWER_POLL_SECONDS + 300}
+_check_lock = asyncio.Lock()
+
+
+async def ping_telegram() -> health.Probe:
+    t0 = time.perf_counter()
+    try:
+        await bot.get_me(request_timeout=10)
+    except Exception as e:  # noqa: BLE001
+        return health.failed(t0, e)
+    return health.passed(t0)
+
+
+async def alert_source_probe(src: str, now: datetime) -> health.Probe | None:
+    """Текущий источник — последний опрос из alerts_loop (без лишнего запроса);
+    остальные — свежий запрос, если давно не спрашивали."""
+    p = alerts.probes.get(src)
+    if src == alerts.current_source() and p is not None:
+        return p
+    if health.fresh(p, now, PING_REUSE.get(src, PING_REUSE_DEFAULT)):
+        return p
+    return await alerts.ping(http, src)
+
+
+def host_uptime() -> float | None:
+    try:
+        with open("/proc/uptime") as f:
+            return float(f.read().split()[0])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def next_broadcast(now: datetime) -> tuple[int, datetime | None]:
+    """(чатов, ближайшее напоминание или утренняя сводка)."""
+    subs = db.all()
+    best = None
+    since = (now.date() - timedelta(days=1)).isoformat()
+    for sub in subs:
+        cands = [health.next_summary(sub.summary, now)]
+        if sub.remind:
+            cands += [health.next_reminder(by_day, now, sub.remind)
+                      for by_day in db.schedules_for(sub, since).values()]
+        for t in cands:
+            if t and (best is None or t < best):
+                best = t
+    return len(subs), best
+
+
+async def check_text(lang: str | None) -> str:
+    async with _check_lock:   # одновременные нажатия не множат запросы к источникам
+        now = datetime.now(TZ)
+        chain = list(config.ALERTS_CHAIN)
+        tg, *src_probes = await asyncio.gather(ping_telegram(),
+                                               *(alert_source_probe(s, now) for s in chain))
+    now = datetime.now(TZ)
+    marks: list[str] = []
+    out: list[str] = []
+
+    def add(mark: str, line: str, sink: list[str]):
+        marks.append(mark)
+        sink.append(f"{mark} {line}")
+
+    # сервер и Telegram
+    top: list[str] = []
+    up = health.fmt_uptime(time.monotonic() - STARTED, lang)
+    host = host_uptime()
+    add(health.GREEN, T(lang, "hc_server_host", x=up, y=health.fmt_uptime(host, lang)) if host
+        else T(lang, "hc_server", x=up), top)
+    utc = now.astimezone(ZoneInfo("UTC"))
+    top.append(T(lang, "hc_time", utc=f"{utc:%H:%M:%S}", kyiv=f"{now:%H:%M:%S}", date=f"{now:%d.%m.%Y}"))
+    if tg.ok:
+        add(health.YELLOW if tg.ms >= health.TG_SLOW_MS else health.GREEN,
+            T(lang, "hc_telegram", ms=tg.ms), top)
+    else:
+        add(health.RED, T(lang, "hc_telegram_err", x=tg.err), top)
+    out.append("\n".join(top))
+
+    # источники тревог
+    cur = alerts.current_source()
+    block = [T(lang, "hc_alerts_head", x=alerts.source_name(cur, lang))]
+    for src, p in zip(chain, src_probes):
+        stale = 3 * alerts.poll_seconds() + 30 if src == cur else None
+        add(*health.probe_line(alerts.source_name(src, lang), p, now, lang, stale), block)
+    out.append("\n".join(block))
+
+    # источники графиков света, которые выбраны хоть в одном чате
+    used = sorted(db.used_sources() & POWER_SOURCES.keys(), key=lambda s: POWER_SOURCES[s][0])
+    if used:
+        block = [T(lang, "hc_power_head")]
+        for src in used:
+            add(*health.power_line(POWER_SOURCES[src][0], power_probe.get(src), power_problem.get(src),
+                                   power_updated_at.get(src), power_ok_at.get(src), now, lang), block)
+        out.append("\n".join(block))
+
+    # рассылки: фоновые циклы живы + ближайшая
+    mono = time.monotonic()
+    stuck = [T(lang, f"hc_loop_{name}") for name, period in LOOP_PERIOD.items()
+             if mono - beats.get(name, STARTED) > 2 * period() + 60]
+    if stuck:
+        add(health.RED, T(lang, "hc_send_bad", x=", ".join(stuck)), out)
+    else:
+        n, nxt = next_broadcast(now)
+        line = T(lang, "hc_send_ok", n=n)
+        if nxt:
+            line += T(lang, "hc_send_next", x=f"{nxt:%d.%m %H:%M}")
+        add(health.GREEN, line, out)
+
+    out.append(health.fmt_version(config.BOT_VERSION, config.BOT_BUILD_DATE, lang))
+    return health.title(marks, lang) + "\n\n" + "\n\n".join(out)
+
+
+def check_kb(lang: str | None) -> InlineKeyboardMarkup:
+    return kb([[(T(lang, "hc_again"), "hc:again")]])
+
+
+@dp.message(Command("ping"))
+@dp.message(Command("check"))
+async def cmd_ping(m: Message):
+    lang = lang_of(m.chat.id)
+    await reply(m, await check_text(lang), reply_markup=check_kb(lang))
+
+
+@dp.callback_query(F.data.startswith("hc:"))
+async def cb_check(c: CallbackQuery):
+    lang = lang_of(c.message.chat.id)
+    await c.answer(T(lang, "hc_checking"))
+    text = await check_text(lang)
+    try:
+        await c.message.edit_text(text, reply_markup=check_kb(lang))
+    except TelegramBadRequest:   # текст не изменился
+        pass
+
+
 @dp.message(F.chat.type == "private")
 async def fallback(m: Message):
     # любое непонятное сообщение в личке возвращает кнопки меню
@@ -1379,7 +1536,7 @@ async def supervise(loop_fn):
             await asyncio.sleep(30)
 
 
-COMMANDS = ("start", "status", "svet", "stats", "settings", "lang", "help")
+COMMANDS = ("start", "status", "svet", "stats", "settings", "lang", "ping", "help")
 
 
 async def set_commands():

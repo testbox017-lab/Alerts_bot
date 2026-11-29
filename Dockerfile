@@ -11,4 +11,9 @@ RUN useradd -u 1000 -m app && mkdir /data && chown app /data
 USER app
 VOLUME /data
 
+# версия для /ping (коммит и дата); в конце, чтобы не сбивать кэш слоёв выше
+ARG GIT_SHA=dev
+ARG BUILD_DATE=
+ENV BOT_VERSION=$GIT_SHA BOT_BUILD_DATE=$BUILD_DATE
+
 CMD ["python", "-m", "bot"]

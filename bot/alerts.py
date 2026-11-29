@@ -5,7 +5,7 @@ import time
 
 import aiohttp
 
-from . import config, i18n, places, ukrainealarm
+from . import config, health, i18n, places, ukrainealarm
 
 ACTIVE_URL = "https://api.alerts.in.ua/v1/alerts/active.json"
 
@@ -30,6 +30,8 @@ class _State:
 
 
 state = _State()
+# последний запрос к каждому источнику (код, время ответа) — для проверки связи (/ping)
+probes: dict[str, health.Probe] = {}
 
 
 def current_source() -> str:
@@ -65,11 +67,17 @@ def source_name(source: str | None = None, lang: str | None = None) -> str:
 
 
 async def _fetch_from(session: aiohttp.ClientSession, source: str) -> dict[str, dict]:
-    if source == "alertsinua":
-        raw = await fetch_alertsinua(session)
-    else:
-        token = config.UKRAINEALARM_TOKEN if source == "ukrainealarm" else ""
-        raw = await ukrainealarm.fetch_active(session, token)
+    t0 = time.perf_counter()
+    try:
+        if source == "alertsinua":
+            raw = await fetch_alertsinua(session)
+        else:
+            token = config.UKRAINEALARM_TOKEN if source == "ukrainealarm" else ""
+            raw = await ukrainealarm.fetch_active(session, token)
+    except Exception as e:
+        probes[source] = health.failed(t0, e)
+        raise
+    probes[source] = health.passed(t0)
     # единый ключ (название + тип) — чтобы при смене источника не было ложных тревог/відбоїв
     return {alert_key(a): a for a in raw.values()}
 
@@ -110,10 +118,26 @@ async def fetch_active(session: aiohttp.ClientSession) -> dict[str, dict]:
     return res
 
 
-async def fetch_alertsinua(session: aiohttp.ClientSession) -> dict[str, dict]:
+async def ping(session: aiohttp.ClientSession, source: str) -> health.Probe:
+    """Один лёгкий запрос к источнику для проверки связи; результат — и в probes."""
+    t0 = time.perf_counter()
+    try:
+        if source == "alertsinua":
+            await fetch_alertsinua(session, timeout=10)
+        else:
+            token = config.UKRAINEALARM_TOKEN if source == "ukrainealarm" else ""
+            await ukrainealarm.ping(session, token)
+    except Exception as e:  # noqa: BLE001
+        probes[source] = health.failed(t0, e)
+    else:
+        probes[source] = health.passed(t0)
+    return probes[source]
+
+
+async def fetch_alertsinua(session: aiohttp.ClientSession, timeout: float = 15) -> dict[str, dict]:
     headers = {"Authorization": f"Bearer {config.ALERTS_TOKEN}"}
     async with session.get(ACTIVE_URL, headers=headers,
-                           timeout=aiohttp.ClientTimeout(total=15)) as r:
+                           timeout=aiohttp.ClientTimeout(total=timeout)) as r:
         r.raise_for_status()
         data = await r.json()
     return {alert_key(a): a for a in data.get("alerts", [])}
