@@ -33,9 +33,10 @@ def test_unknown_lang_falls_back_to_ukrainian():
 
 
 def test_alert_texts_ru():
-    assert alerts.fmt_alert(OBL, lang="ru") == "🚨 Воздушная тревога: Черниговская область"
+    assert alerts.fmt_alert(OBL, lang="ru") == "🚨 Воздушная тревога: 🔴 Черниговская область"
     # районы и громады — как в источнике (на украинском), область в скобках — по-русски
-    assert alerts.fmt_alert(RAION, True, "ru") == "🚨 Воздушная тревога: Ніжинський район (Черниговская обл.)"
+    assert alerts.fmt_alert(RAION, True, "ru") == "🚨 Воздушная тревога: 🟡 Ніжинський район (Черниговская обл.)"
+    assert alerts.fmt_alert(OBL, lang="ru", legend=True).endswith("\n🔴 Тревога по всей области")
     assert alerts.fmt_clear(OBL, lang="ru") == "✅ Отбой: Черниговская область"
     assert alerts.fmt_clear(OBL) == "✅ Відбій: Чернігівська область"
     many = alerts.fmt_list([OBL], [CH, "Київська область"], "ru")

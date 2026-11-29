@@ -506,7 +506,7 @@ async def alerts_loop():
                         many = len(sub.oblasts) > 1
                         for a in new:
                             if alerts.matches(a, sub.oblast, sub.raion):
-                                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang))))
+                                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
                         for a in gone:
                             if alerts.matches(a, sub.oblast, sub.raion):
                                 items.append((sub.chat_id, alerts.fmt_clear(a, many, sub.lang)))

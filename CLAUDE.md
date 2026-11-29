@@ -39,7 +39,7 @@ README.md (рус.), README.en.md (англ.) — пользовательска
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 66 тестов, ~2 с, сеть не нужна
+python -m pytest -q          # 67 тестов, ~2 с, сеть не нужна
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
 docker compose up -d --build # в Docker
@@ -90,6 +90,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - #24 — ежедневный бэкап базы (`bot/backup.py`), `/backup`, проверка сервера при деплое.
 - #27 — утренняя сводка, `/quiet`, `/stats`. #29 — «Тривоги зараз» по областям.
 - #30 — выбор языка (українська / русский) на чат: `bot/i18n.py`, `/lang`, ⚙️ → 🌐 Мова, столбец `subs.lang`.
+- метка уровня тревоги: 🔴 вся область / 🟡 часть области (`alerts.level_mark`), в уведомлении — строка-расшифровка (`level_whole`/`level_part`).
 
 ## Принятые решения и почему
 
