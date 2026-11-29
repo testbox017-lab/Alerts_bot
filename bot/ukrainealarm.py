@@ -101,6 +101,17 @@ async def fetch_regions(session: aiohttp.ClientSession, token: str = "") -> dict
     raise err or RuntimeError("no regions")
 
 
+async def ping(session: aiohttp.ClientSession, token: str = ""):
+    """Один запрос /alerts без разбора (проверка связи): с ключом — официальный API,
+    без ключа — зеркало. Справочник /regions не запрашиваем, чтобы не тратить лимит ключа."""
+    base = OFFICIAL_URL if token else MIRROR_URL
+    headers = {"Authorization": token} if token else {}
+    async with session.get(f"{base}/alerts", headers=headers,
+                           timeout=aiohttp.ClientTimeout(total=10)) as r:
+        r.raise_for_status()
+        await r.read()
+
+
 async def fetch_active(session: aiohttp.ClientSession, token: str) -> dict[str, dict]:
     global _regions, _regions_at
     base = OFFICIAL_URL if token else MIRROR_URL

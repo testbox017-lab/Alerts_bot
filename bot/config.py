@@ -60,3 +60,8 @@ SEND_ATTEMPTS = int(os.environ.get("SEND_ATTEMPTS", "5"))
 BACKUP_HOUR = int(os.environ.get("BACKUP_HOUR", "4"))
 BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "14"))
 BACKUP_TELEGRAM = os.environ.get("BACKUP_TELEGRAM", "1") == "1"
+
+# Версия для проверки связи (/ping): коммит и дата сборки. В Docker-образ их кладёт
+# GitHub Actions (build-args GIT_SHA, BUILD_DATE); локально — «dev».
+BOT_VERSION = os.environ.get("BOT_VERSION", "").strip() or "dev"
+BOT_BUILD_DATE = os.environ.get("BOT_BUILD_DATE", "").strip()
