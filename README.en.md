@@ -17,6 +17,8 @@ Kyiv city, Kyiv oblast, Dnipropetrovsk, Odesa (DTEK), Cherkasy, Chernihiv, Khark
 
 In other oblasts alerts still work, and the outage schedule can be entered by hand: `/svet 06:00-09:00 15-18`.
 
+Every alert carries a level mark, like the colours on alert maps: 🔴 means the whole oblast, 🟡 means only part of it (a raion or hromada). The alert-start notification also has a line explaining the mark.
+
 ## Buttons and commands
 
 After `/start` a menu appears at the bottom of the screen: **💡 Power schedule**, **🚨 Alerts now**, **⚙️ Settings** (oblast, queue, reminders, raions, morning summary, quiet hours, language, all with buttons) and **❓ Help**. The bot speaks Ukrainian (default) or Russian: the language is picked on the first `/start` and can be changed per chat in ⚙️ → 🌐 Мова or with `/lang`. Raion and hromada names always stay in Ukrainian, as the alert source gives them. The same actions are available as commands:

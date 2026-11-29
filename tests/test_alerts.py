@@ -46,6 +46,19 @@ def test_fmt_with_oblast():
     assert fmt_clear(KYIV, True) == f'✅ Відбій: {KYIV["location_title"]}'
 
 
+def test_level_mark():
+    from bot.alerts import level_mark
+    # 🔴 — вся область (и город-область), 🟡 — район или громада
+    assert level_mark(OBL) == level_mark(KYIV) == "🔴"
+    assert level_mark(RAION) == level_mark(HROMADA) == "🟡"
+    assert fmt_alert(OBL) == "🚨 Повітряна тривога: 🔴 Чернігівська область"
+    assert fmt_alert(dict(RAION, alert_type="air_raid")) == "🚨 Повітряна тривога: 🟡 Ніжинський район"
+    full = fmt_alert(HROMADA, legend=True).splitlines()
+    assert full[0].endswith(": 🟡 Бахмацька територіальна громада")
+    assert full[1].startswith("🟡 Тривога в частині області")
+    assert "\n" not in fmt_alert(OBL) and fmt_alert(OBL, legend=True).endswith("🔴 Тривога по всій області")
+
+
 def test_sub_oblasts():
     from bot.db import DB
     d = DB(":memory:")
@@ -63,7 +76,7 @@ def test_fmt_list_grouped():
     items = [dict(a, alert_type="air_raid") for a in (OTHER, HROMADA, kyiv_obl, OBL, RAION)]
     one = fmt_list([a for a in items if a is not items[2]], ["Чернігівська область"])
     assert "📍" not in one and "(" not in one
-    names = [line.split(": ", 1)[1] for line in one.splitlines()]
+    names = [line.split(": ", 1)[1][2:] for line in one.splitlines()]
     # вся область, затем районы по алфавиту, громада сразу под своим районом
     assert names == ["Чернігівська область", "Корюківський район",
                      "Ніжинський район", "Бахмацька територіальна громада"]

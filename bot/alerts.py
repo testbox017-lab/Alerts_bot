@@ -172,10 +172,28 @@ def place(a: dict, with_oblast: bool = False, lang: str | None = None) -> str:
     return i18n.oblast(title, lang)
 
 
-def fmt_alert(a: dict, with_oblast: bool = False, lang: str | None = None) -> str:
+def is_whole_oblast(a: dict) -> bool:
+    """Тревога на всю область (в том числе м. Київ / м. Севастополь)?
+    Иначе — только часть области: район или громада."""
+    title = a.get("location_title") or ""
+    return a.get("location_type") == "oblast" or _norm(title) == _norm(a.get("location_oblast"))
+
+
+def level_mark(a: dict) -> str:
+    """🔴 — вся область, 🟡 — часть области (как цвета на картах тревог)."""
+    return "🔴" if is_whole_oblast(a) else "🟡"
+
+
+def fmt_alert(a: dict, with_oblast: bool = False, lang: str | None = None,
+              legend: bool = False) -> str:
+    """«🚨 Повітряна тривога: 🔴 Чернігівська область».
+    legend=True (уведомление о начале) — ещё строка с расшифровкой метки."""
     typ = a.get("alert_type")
     kind = i18n.t(lang, typ) if typ in ALERT_TYPES else (typ or i18n.t(lang, "alert_other"))
-    return f'{kind}: {place(a, with_oblast, lang)}'
+    text = f'{kind}: {level_mark(a)} {place(a, with_oblast, lang)}'
+    if legend:
+        text += "\n" + i18n.t(lang, "level_whole" if is_whole_oblast(a) else "level_part")
+    return text
 
 
 def fmt_clear(a: dict, with_oblast: bool = False, lang: str | None = None) -> str:
@@ -186,7 +204,7 @@ def _sort_key(a: dict) -> tuple:
     """Внутри области: сначала вся область, затем районы по алфавиту,
     громады — сразу под своим районом."""
     title = a.get("location_title") or ""
-    if a.get("location_type") == "oblast" or _norm(title) == _norm(a.get("location_oblast")):
+    if is_whole_oblast(a):
         return (0, "", 0, "", a.get("alert_type") or "")
     raion = a.get("location_raion") or title
     return (1, raion.lower(), 0 if _norm(raion) == _norm(title) else 1,
