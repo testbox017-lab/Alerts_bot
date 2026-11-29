@@ -14,7 +14,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile)
 
-from . import alerts, backup, config, digest, power, sender
+from . import alerts, backup, config, digest, i18n, power, sender
 from .config import TZ
 from .db import DB, Sub
 from .regions import OBLASTS, POWER_SOURCES, sources_for_oblast
@@ -34,26 +34,7 @@ power_problem: dict[str, str | None] = {}
 POWER_SITES = {"chernihiv": "https://chernihivoblenergo.com.ua/blackouts",
                "chernivtsi": "https://oblenergo.cv.ua/shutdowns/"}
 
-HELP = (
-    "Я надсилаю повітряні тривоги по твоїх областях (до 5) або районах і нагадую про "
-    "відключення світла за графіком твоєї черги.\n\n"
-    "/start — налаштувати області і чергу\n"
-    "/settings — поточні налаштування\n"
-    "/status — активні тривоги зараз\n"
-    "/raion Ніжинський, Бахмацька — тривоги лише області + цих районів/громад "
-    "(/raion clear — вся область)\n"
-    "/svet — графік на сьогодні й завтра\n"
-    "/svet 06:00-09:00 15-18 — вказати графік вручну на сьогодні\n"
-    "/svet zavtra 00-03 — вручну на завтра, /svet - — сьогодні без відключень\n"
-    "/svet clear — прибрати ручні правки\n"
-    "/remind 30 — за скільки хвилин попереджати (0 — вимкнути)\n"
-    "/stats — статистика тривог за день і тиждень\n"
-    "/summary 7:00 — ранкове зведення: світло на день і тривоги за ніч (/summary off — вимкнути)\n"
-    "/quiet 23-7 — тихі години: вночі повідомлення без звуку, крім тривог (/quiet off)\n"
-    "/stop — відписатися\n\n"
-    "У групі змінювати налаштування можуть лише адміни."
-)
-
+T = i18n.t
 
 # ---------- утилиты ----------
 def today() -> str:
@@ -75,11 +56,17 @@ async def is_admin(chat_id: int, chat_type: str, user_id: int) -> bool:
     return member.status in ("creator", "administrator")
 
 
+def lang_of(chat_id: int) -> str:
+    """Язык чата; для неизвестного чата и старых чатов без выбора — украинский."""
+    sub = db.get(chat_id)
+    return i18n.norm(sub.lang if sub else None)
+
+
 async def reply(m: Message, text: str, reply_markup=None, **kw):
     """Ответ в чат. Без своей inline-клавиатуры прикладываем главное меню,
     чтобы нижние кнопки не пропадали (Telegram иногда их теряет: другое устройство,
     очистка истории, старое сообщение с меню удалено)."""
-    return await m.answer(text, reply_markup=reply_markup or MENU, **kw)
+    return await m.answer(text, reply_markup=reply_markup or menu(lang_of(m.chat.id)), **kw)
 
 
 limiter = sender.RateLimiter(config.SEND_RATE)
@@ -92,20 +79,21 @@ class Loud(str):
     """Текст, который приходит со звуком и в тихие часы (начало тревоги)."""
 
 
-def silent_now(chat_id: int, text: str) -> bool:
+def silent_now(sub: Sub | None, text: str) -> bool:
     if isinstance(text, Loud):
         return False
-    sub = db.get(chat_id)
     return bool(sub and digest.in_quiet(sub.quiet, datetime.now(TZ)))
 
 
 async def send(chat_id: int, text: str):
-    silent = silent_now(chat_id, text)
+    sub = db.get(chat_id)
+    silent = silent_now(sub, text)
+    kb_menu = menu(sub.lang if sub else None)
     for attempt in range(config.SEND_ATTEMPTS):
         await limiter.wait()
         try:
             await bot.send_message(chat_id, text, disable_web_page_preview=True,
-                                   disable_notification=silent, reply_markup=MENU)
+                                   disable_notification=silent, reply_markup=kb_menu)
             log.info("sent to %s: %s", chat_id, text[:80])
             limiter.success()
             return
@@ -140,26 +128,43 @@ async def _send_alerts(items: list[tuple[int, str]]):
         await send_many(items)
 
 
-BTN_SVET = "💡 Графік світла"
-BTN_STATUS = "🚨 Тривоги зараз"
-BTN_SETTINGS = "⚙️ Налаштування"
-BTN_HELP = "❓ Допомога"
-MENU = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text=BTN_SVET), KeyboardButton(text=BTN_STATUS)],
-              [KeyboardButton(text=BTN_SETTINGS), KeyboardButton(text=BTN_HELP)]],
-    resize_keyboard=True, is_persistent=True)
+def _menu(lang: str) -> ReplyKeyboardMarkup:
+    b = [[T(lang, "btn_svet"), T(lang, "btn_status")], [T(lang, "btn_settings"), T(lang, "btn_help")]]
+    return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=x) for x in row] for row in b],
+                               resize_keyboard=True, is_persistent=True)
+
+
+MENUS = {lang: _menu(lang) for lang in i18n.TEXTS}
+
+
+def menu(lang: str | None) -> ReplyKeyboardMarkup:
+    return MENUS[i18n.norm(lang)]
+
+
+# нижние кнопки ловим на любом языке: после смены языка у кого-то может
+# остаться старая клавиатура
+BTN_SVET = F.text.in_(i18n.variants("btn_svet"))
+BTN_STATUS = F.text.in_(i18n.variants("btn_status"))
+BTN_SETTINGS = F.text.in_(i18n.variants("btn_settings"))
+BTN_HELP = F.text.in_(i18n.variants("btn_help"))
 REMIND_CHOICES = [0, 10, 15, 30, 60]
 SUMMARY_CHOICES = ["06:00", "07:00", "08:00", "09:00"]
 QUIET_CHOICES = ["22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-07:00"]
 
 
-def settings_kb(owner: bool = False) -> InlineKeyboardMarkup:
-    rows = [[("📍 Область", "set:ob"), ("💡 Світло і черга", "set:pw")],
-            [("⏰ Нагадування", "set:rm"), ("🔎 Райони", "set:rn")],
-            [("☀️ Ранкове зведення", "set:sm"), ("🌙 Тихі години", "set:qt")]]
+def settings_kb(owner: bool = False, lang: str | None = None) -> InlineKeyboardMarkup:
+    rows = [[(T(lang, "set_oblast"), "set:ob"), (T(lang, "set_power"), "set:pw")],
+            [(T(lang, "set_remind"), "set:rm"), (T(lang, "set_raion"), "set:rn")],
+            [(T(lang, "set_summary"), "set:sm"), (T(lang, "set_quiet"), "set:qt")],
+            [(T(lang, "lang_btn"), "set:lg")]]
     if owner:   # источник общий для всех чатов — кнопка только владельцу бота
-        rows.append([("📡 Джерело тривог", "src:menu")])
+        rows[-1].append((T(lang, "set_source"), "src:menu"))
     return kb(rows)
+
+
+def lang_kb(where: str) -> InlineKeyboardMarkup:
+    """where: "s" — из настроек, "o" — при первом /start (дальше выбор областей)."""
+    return kb([[(name, f"lg:{code}:{where}") for code, name in i18n.LANGS.items()]])
 
 
 # ---------- первый источник тревог (общий для всех чатов, меняет только владелец) ----------
@@ -176,20 +181,20 @@ def is_owner(user_id: int) -> bool:
     return db.setting("owner") == str(user_id)
 
 
-def source_text() -> str:
-    chain = " → ".join(alerts.source_name(s) for s in config.ALERTS_CHAIN)
-    text = (f"📡 Перше джерело тривог: {alerts.source_name(config.ALERTS_CHAIN[0])}\n"
-            f"Ланцюжок: {chain}\n"
-            f"Зараз працює: {alerts.source_name()}, опитування раз на {alerts.poll_seconds()} с")
+def source_text(lang: str | None = None) -> str:
+    chain = " → ".join(alerts.source_name(s, lang) for s in config.ALERTS_CHAIN)
+    text = "\n".join([T(lang, "src_first", x=alerts.source_name(config.ALERTS_CHAIN[0], lang)),
+                      T(lang, "src_chain", x=chain),
+                      T(lang, "src_now", x=alerts.source_name(None, lang), n=alerts.poll_seconds())])
     if "ukrainealarm" in config.SOURCES:
-        text += "\n\nЗ ukrainealarm.com бот опитує раз на хвилину (ліміт ключа), з інших — частіше."
-    return text + "\n\nХто буде першим? Діє для всіх чатів бота."
+        text += "\n\n" + T(lang, "src_ua_note")
+    return text + "\n\n" + T(lang, "src_ask")
 
 
-def source_kb() -> InlineKeyboardMarkup:
+def source_kb(lang: str | None = None) -> InlineKeyboardMarkup:
     first = config.ALERTS_CHAIN[0]
     names = {"alertsinua": "alerts.in.ua", "ukrainealarm": "ukrainealarm.com",
-             "mirror": "дзеркало siren.pp.ua"}
+             "mirror": T(lang, "mirror") + " siren.pp.ua"}
     return kb([[(("✅ " if s == first else "") + names.get(s, s), f"src:{s}")]
                for s in config.SOURCES])
 
@@ -204,56 +209,60 @@ def chunk(items: list, n: int) -> list[list]:
 
 
 MAX_OBLASTS = 5
-OBLAST_PROMPT = (f"Обери області для тривог (можна до {MAX_OBLASTS}, напр. де живуть рідні) "
-                 "і натисни «Готово»:")
 
 
-def oblast_kb(selected: list[str]) -> InlineKeyboardMarkup:
-    btns = [(("✅ " if o in selected else "") + o.replace(" область", ""), f"ob:{i}")
+def oblast_prompt(lang: str | None) -> str:
+    return T(lang, "oblast_prompt", n=MAX_OBLASTS)
+
+
+def oblast_kb(selected: list[str], lang: str | None = None) -> InlineKeyboardMarkup:
+    btns = [(("✅ " if o in selected else "") + i18n.oblast_btn(o, lang), f"ob:{i}")
             for i, o in enumerate(OBLASTS)]
     rows = chunk(btns, 2)
-    rows.append([("Готово ✔️", "obd")])
+    rows.append([(T(lang, "done_btn"), "obd")])
     return kb(rows)
 
 
-def power_kb(oblasts: list[str], show_all: bool = False) -> InlineKeyboardMarkup:
+def power_kb(oblasts: list[str], show_all: bool = False, lang: str | None = None) -> InlineKeyboardMarkup:
     keys = list(POWER_SOURCES) if show_all else \
         [k for o in oblasts for k in sources_for_oblast(o)]
     rows = chunk([(POWER_SOURCES[k][0], f"pw:{k}") for k in keys], 2)
     if not show_all:
-        rows.append([("Інший постачальник…", "pw:*")])
-    rows.append([("Без графіка світла", "pw:-")])
+        rows.append([(T(lang, "other_provider"), "pw:*")])
+    rows.append([(T(lang, "no_power"), "pw:-")])
     return kb(rows)
 
 
 MAX_QUEUES = 5
 
 
-def queue_kb(queues: list[str], selected: list[str]) -> InlineKeyboardMarkup:
+def queue_kb(queues: list[str], selected: list[str], lang: str | None = None) -> InlineKeyboardMarkup:
     per_row = 6 if len(queues) > 20 else 4
     rows = chunk([(("✅ " if q in selected else "") + q, f"q:{q}") for q in queues], per_row)
-    rows.append([("Готово ✔️", "qd")])
+    rows.append([(T(lang, "done_btn"), "qd")])
     return kb(rows)
 
 
 def queue_label(sub: Sub) -> str:
     qs = sub.queues
-    return ("черга " if len(qs) == 1 else "черги ") + (", ".join(qs) or "—")
+    return T(sub.lang, "queue_one" if len(qs) == 1 else "queue_many", x=", ".join(qs) or "—")
 
 
 def describe(sub: Sub) -> str:
-    obs = sub.oblasts
-    lines = [("📍 Область: " if len(obs) <= 1 else "📍 Області: ") + (", ".join(obs) or "не вибрано")]
+    lang, obs = sub.lang, sub.oblasts
+    names = ", ".join(i18n.oblast(o, lang) for o in obs) or T(lang, "d_none")
+    lines = [T(lang, "d_oblast" if len(obs) <= 1 else "d_oblasts", x=names)]
     if sub.raion:
-        lines.append(f"🔎 Фільтр районів: {sub.raion}")
+        lines.append(T(lang, "d_raion", x=sub.raion))
     if sub.power:
         name = POWER_SOURCES[sub.power][0] if sub.power in POWER_SOURCES else sub.power
-        lines.append(f"💡 Світло: {name}, {queue_label(sub)}")
+        lines.append(T(lang, "d_power", name=name, queues=queue_label(sub)))
     else:
-        lines.append("💡 Графік світла: вимкнено")
-    lines.append(f"⏰ Нагадування за {sub.remind} хв" if sub.remind else "⏰ Нагадування вимкнено")
-    lines.append(f"☀️ Ранкове зведення о {sub.summary}" if sub.summary else "☀️ Ранкове зведення вимкнено")
-    lines.append(f"🌙 Тихі години {quiet_label(sub.quiet)}" if sub.quiet else "🌙 Тихі години вимкнено")
+        lines.append(T(lang, "d_power_off"))
+    lines.append(T(lang, "d_remind", n=sub.remind) if sub.remind else T(lang, "d_remind_off"))
+    lines.append(T(lang, "d_summary", x=sub.summary) if sub.summary else T(lang, "d_summary_off"))
+    lines.append(T(lang, "d_quiet", x=quiet_label(sub.quiet)) if sub.quiet else T(lang, "d_quiet_off"))
+    lines.append(T(lang, "d_lang"))
     return "\n".join(lines)
 
 
@@ -265,36 +274,36 @@ def quiet_label(spec: str) -> str:
 def stats_text(sub: Sub, days: int) -> str:
     now = datetime.now(TZ)
     rows = db.alert_rows((now - timedelta(days=days + 1)).timestamp())
-    return digest.stats_text(rows, sub.oblasts, sub.raion, now, days, db.alert_log_since())
+    return digest.stats_text(rows, sub.oblasts, sub.raion, now, days, db.alert_log_since(), sub.lang)
 
 
-def stats_kb(days: int) -> InlineKeyboardMarkup:
-    return kb([[(("✅ " if d == days else "") + label, f"st:{d}")
-                for d, label in ((1, "Сьогодні"), (7, "7 днів"))]])
+def stats_kb(days: int, lang: str | None = None) -> InlineKeyboardMarkup:
+    return kb([[(("✅ " if d == days else "") + T(lang, label), f"st:{d}")
+                for d, label in ((1, "today_tab"), (7, "days7_tab"))]])
 
 
 def summary_text(sub: Sub, now: datetime) -> str:
-    day = now.date().isoformat()
-    parts = [f"☀️ Доброго ранку! Зведення на {now:%d.%m}"]
+    day, lang = now.date().isoformat(), sub.lang
+    parts = [T(lang, "morning", d=f"{now:%d.%m}")]
     if sub.power or db.overrides(sub.chat_id):
         per_queue = db.schedules_for(sub, day)
         if not per_queue:
-            parts.append("💡 Графіка світла на сьогодні ще немає")
+            parts.append(T(lang, "no_sched_today"))
         for q, by_day in per_queue.items():
-            tag = f" (черга {q})" if q else ""
+            tag = T(lang, "tag_queue", q=q) if q else ""
             if day not in by_day:
-                parts.append(f"💡 Світло{tag}: графіка на сьогодні ще немає")
+                parts.append(T(lang, "sched_q_none", tag=tag))
             else:
-                body = ", ".join(f"{a}–{b}" for a, b in by_day[day]) or "без відключень"
-                parts.append(f"💡 Відключення{tag}: {body}")
+                body = ", ".join(f"{a}–{b}" for a, b in by_day[day]) or T(lang, "no_outages")
+                parts.append(T(lang, "sched_q", tag=tag, body=body))
     if sub.oblasts:
         rows = db.alert_rows((now - timedelta(days=1)).timestamp())
-        parts.append(digest.night_text(rows, sub.oblasts, sub.raion, now))
+        parts.append(digest.night_text(rows, sub.oblasts, sub.raion, now, lang))
         if last_alerts is not None:
             mine = [a for a in last_alerts.values()
                     if alerts.matches(a, sub.oblast, sub.raion)]
-            parts.append("Зараз:\n" + alerts.fmt_list(mine, sub.oblasts)
-                         if mine else "🟢 Зараз тривог немає")
+            parts.append(T(lang, "now_alerts", x=alerts.fmt_list(mine, sub.oblasts, lang))
+                         if mine else T(lang, "now_no_alerts"))
     return "\n\n".join(parts)
 
 
@@ -323,37 +332,39 @@ async def summary_loop():
 
 
 def svet_kb(sub: Sub) -> InlineKeyboardMarkup | None:
-    return kb([[("📋 Всі черги", "all:0")]]) if sub.power else None
+    return kb([[(T(sub.lang, "all_queues_btn"), "all:0")]]) if sub.power else None
 
 
 def all_queues_text(sub: Sub, offset: int) -> str:
+    lang = sub.lang
     day = (datetime.now(TZ).date() + timedelta(days=offset)).isoformat()
     data = db.sched_day(sub.power, day)
-    title = f"📋 {POWER_SOURCES[sub.power][0]}, {'сьогодні' if offset == 0 else 'завтра'} "
+    title = f"📋 {POWER_SOURCES[sub.power][0]}, {T(lang, 'today' if offset == 0 else 'tomorrow')} "
     if not data:
-        return title + f"({power.fmt_day(day, [])[:5]}): графіка ще немає"
+        return title + f"({power.fmt_day(day, [])[:5]}): " + T(lang, "no_sched_yet")
     lines = []
     for q in sorted(data, key=power.queue_sort_key):
-        body = ", ".join(f"{a}–{b}" for a, b in data[q]) or "без відключень"
+        body = ", ".join(f"{a}–{b}" for a, b in data[q]) or T(lang, "no_outages")
         mark = "👉 " if q in sub.queues else ""
         lines.append(f"{mark}{q}: {body}")
     return title + f"({power.fmt_day(day, [])[:5]})\n" + "\n".join(lines)
 
 
 def schedule_text(sub: Sub) -> str:
+    lang = sub.lang
     per_queue = db.schedules_for(sub, today())
     if not any(per_queue.values()):
-        return "Графік на сьогодні/завтра ще невідомий."
+        return T(lang, "sched_unknown")
     manual = db.overrides(sub.chat_id)
 
     def lines(data: dict) -> list[str]:
-        return [power.fmt_day(d, iv) + (" ✍️" if d in manual else "") for d, iv in data.items()]
+        return [power.fmt_day(d, iv, lang) + (" ✍️" if d in manual else "") for d, iv in data.items()]
 
     if len(per_queue) == 1:
-        return "💡 Відключення:\n" + "\n".join(lines(next(iter(per_queue.values()))))
-    parts = [f"Черга {q}:\n" + ("\n".join(lines(data)) or "графіка ще немає")
+        return T(lang, "outages") + ":\n" + "\n".join(lines(next(iter(per_queue.values()))))
+    parts = [T(lang, "queue_title", q=q) + ":\n" + ("\n".join(lines(data)) or T(lang, "no_sched_yet"))
              for q, data in per_queue.items()]
-    return "💡 Відключення\n\n" + "\n\n".join(parts)
+    return T(lang, "outages") + "\n\n" + "\n\n".join(parts)
 
 
 # ---------- источники графиков ----------
@@ -390,9 +401,9 @@ async def check_power_health(src: str):
     power_problem[src] = problem
     db.set_setting(f"power_problem:{src}", problem or "")
     log.warning("power source %s health: %s -> %s", src, was, problem)
-    text = power.fmt_health(problem, POWER_SOURCES[src][0], power_updated_at.get(src),
-                            POWER_SITES.get(src))
-    await send_many([(sub.chat_id, text) for sub in db.all() if sub.power == src])
+    args = (problem, POWER_SOURCES[src][0], power_updated_at.get(src), POWER_SITES.get(src))
+    await send_many([(sub.chat_id, power.fmt_health(*args, sub.lang))
+                     for sub in db.all() if sub.power == src])
 
 
 async def power_loop():
@@ -418,10 +429,10 @@ async def power_loop():
                 manual = db.overrides(sub.chat_id)
                 for q in mine:
                     sched = db.sched_get(src, q)
-                    lines = [power.fmt_day(d, sched[d]) for d in sorted(changed[q])]
-                    note = "\n(є ручна правка /svet — вона діє, поки не очистиш)" if \
+                    lines = [power.fmt_day(d, sched[d], sub.lang) for d in sorted(changed[q])]
+                    note = "\n" + T(sub.lang, "manual_note") if \
                         any(d in manual for d in changed[q]) else ""
-                    items.append((sub.chat_id, f"📋 Графік черги {q} оновлено ({upd}):\n"
+                    items.append((sub.chat_id, T(sub.lang, "sched_updated", q=q, upd=upd) + "\n"
                                   + "\n".join(lines) + note))
             await send_many(items)
         await asyncio.sleep(config.POWER_POLL_SECONDS)
@@ -444,9 +455,9 @@ async def reminder_loop():
                         continue
                     left = max(0, round((t - now).total_seconds() / 60))
                     hhmm = f"{t:%H:%M}"
-                    tag = f" (черга {q})" if many else ""
-                    text = (f"🔌 Через {left} хв ({hhmm}) вимкнуть світло{tag}. Заряди павербанк!"
-                            if kind == "off" else f"💡 Через {left} хв ({hhmm}) мають дати світло{tag}")
+                    tag = T(sub.lang, "tag_queue", q=q) if many else ""
+                    text = T(sub.lang, "remind_off_msg" if kind == "off" else "remind_on_msg",
+                             left=left, hhmm=hhmm, tag=tag)
                     db.mark_sent(sub.chat_id, key, t.date().isoformat(), commit=False)
                     items.append((sub.chat_id, text))
         db.commit()
@@ -495,10 +506,10 @@ async def alerts_loop():
                         many = len(sub.oblasts) > 1
                         for a in new:
                             if alerts.matches(a, sub.oblast, sub.raion):
-                                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many))))
+                                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang))))
                         for a in gone:
                             if alerts.matches(a, sub.oblast, sub.raion):
-                                items.append((sub.chat_id, alerts.fmt_clear(a, many)))
+                                items.append((sub.chat_id, alerts.fmt_clear(a, many, sub.lang)))
                     # рассылка идёт в фоне, опрос тревог не ждёт её окончания;
                     # пачки уходят по очереди, так что «відбій» не обгонит тревогу
                     t = asyncio.create_task(_send_alerts(items))
@@ -514,7 +525,7 @@ async def alerts_loop():
 async def guard(m: Message) -> bool:
     if await is_admin(m.chat.id, m.chat.type, m.from_user.id):
         return True
-    await reply(m, "Змінювати налаштування в групі можуть лише адміни.")
+    await reply(m, T(lang_of(m.chat.id), "admins_only"))
     return False
 
 
@@ -522,162 +533,203 @@ async def guard(m: Message) -> bool:
 async def cmd_start(m: Message):
     if not await guard(m):
         return
-    await reply(m, "Привіт! Кнопки меню — внизу екрана 👇", reply_markup=MENU)
+    new = db.get(m.chat.id) is None
     sub = db.ensure(m.chat.id, chat_title(m))
-    await reply(m, OBLAST_PROMPT, reply_markup=oblast_kb(sub.oblasts))
+    if new:   # новый чат: сначала язык, потом области (cb_lang)
+        return await reply(m, T(None, "lang_pick"), reply_markup=lang_kb("o"))
+    await reply(m, T(sub.lang, "hello"))
+    await reply(m, oblast_prompt(sub.lang), reply_markup=oblast_kb(sub.oblasts, sub.lang))
+
+
+@dp.message(Command("lang"))
+@dp.message(Command("language"))
+async def cmd_lang(m: Message):
+    if not await guard(m):
+        return
+    db.ensure(m.chat.id, chat_title(m))
+    await reply(m, T(None, "lang_pick"), reply_markup=lang_kb("s"))
+
+
+@dp.callback_query(F.data.startswith("lg:"))
+async def cb_lang(c: CallbackQuery):
+    if not await cb_guard(c):
+        return
+    _, code, where = (c.data.split(":") + ["s"])[:3]
+    chat = c.message.chat
+    db.ensure(chat.id, chat.title or chat.full_name)
+    db.update(chat.id, lang=i18n.norm(code))
+    sub = db.get(chat.id)
+    lang = sub.lang
+    await c.message.edit_text(T(lang, "lang_set"))
+    # нижнюю клавиатуру нельзя отредактировать — присылаем новую на выбранном языке
+    await reply(c.message, T(lang, "hello" if where == "o" else "menu_below"))
+    if where == "o":
+        await reply(c.message, oblast_prompt(lang), reply_markup=oblast_kb(sub.oblasts, lang))
+    else:
+        await reply(c.message, describe(sub) + "\n\n" + T(lang, "what_change"),
+                    reply_markup=settings_kb(is_owner(c.from_user.id), lang))
+    await c.answer()
 
 
 @dp.message(Command("help"))
 @dp.message(Command("menu"))
-@dp.message(F.text == BTN_HELP)
+@dp.message(BTN_HELP)
 async def cmd_help(m: Message):
-    await reply(m, f"{HELP}\n\nДжерело тривог: {alerts.source_name()}", reply_markup=MENU)
+    lang = lang_of(m.chat.id)
+    await reply(m, T(lang, "help") + "\n\n" + T(lang, "help_source", source=alerts.source_name(None, lang)))
 
 
 @dp.message(Command("settings"))
-@dp.message(F.text == BTN_SETTINGS)
+@dp.message(BTN_SETTINGS)
 async def cmd_settings(m: Message):
     sub = db.get(m.chat.id)
     if not sub:
-        return await reply(m, "Ще не налаштовано. Натисни /start")
-    await reply(m, describe(sub) + "\n\nЩо змінити?", reply_markup=settings_kb(is_owner(m.from_user.id)))
+        return await reply(m, T(None, "not_set_up"))
+    await reply(m, describe(sub) + "\n\n" + T(sub.lang, "what_change"),
+                reply_markup=settings_kb(is_owner(m.from_user.id), sub.lang))
 
 
 @dp.message(Command("stop"))
 async def cmd_stop(m: Message):
     if not await guard(m):
         return
+    lang = lang_of(m.chat.id)
     db.delete(m.chat.id)
-    await reply(m, "Відписано. Повернутися: /start")
+    await m.answer(T(lang, "unsubscribed"), reply_markup=menu(lang))
 
 
 @dp.message(Command("status"))
-@dp.message(F.text == BTN_STATUS)
+@dp.message(BTN_STATUS)
 async def cmd_status(m: Message):
     sub = db.get(m.chat.id)
+    lang = sub.lang if sub else None
     if not sub or not sub.oblast:
-        return await reply(m, "Спочатку обери область: /start")
+        return await reply(m, T(lang, "need_oblast"))
     try:
         cur = await current_alerts()
     except Exception as e:  # noqa: BLE001
-        return await reply(m, f"Помилка API тривог: {alerts.err_text(e)}")
+        return await reply(m, T(lang, "alerts_api_error", x=alerts.err_text(e)))
     mine = [a for a in cur.values() if alerts.matches(a, sub.oblast, sub.raion)]
-    text = alerts.fmt_list(mine, sub.oblasts) if mine else "🟢 Тривог немає"
-    await reply(m, f"{text}\n\nДжерело: {alerts.source_name()}",
-                reply_markup=kb([[("📊 Статистика", "st:1")]]))
+    text = alerts.fmt_list(mine, sub.oblasts, lang) if mine else T(lang, "no_alerts")
+    await reply(m, text + "\n\n" + T(lang, "source_line", source=alerts.source_name(None, lang)),
+                reply_markup=kb([[(T(lang, "stats_btn"), "st:1")]]))
 
 
 @dp.message(Command("stats"))
 async def cmd_stats(m: Message):
     sub = db.get(m.chat.id)
     if not sub or not sub.oblast:
-        return await reply(m, "Спочатку обери область: /start")
-    await reply(m, stats_text(sub, 1), reply_markup=stats_kb(1))
+        return await reply(m, T(sub.lang if sub else None, "need_oblast"))
+    await reply(m, stats_text(sub, 1), reply_markup=stats_kb(1, sub.lang))
 
 
 @dp.callback_query(F.data.startswith("st:"))
 async def cb_stats(c: CallbackQuery):
     sub = db.get(c.message.chat.id)
     if not sub or not sub.oblast:
-        return await c.answer("Спочатку обери область: /start", show_alert=True)
+        return await c.answer(T(sub.lang if sub else None, "need_oblast"), show_alert=True)
     days = 7 if c.data == "st:7" else 1
     text = stats_text(sub, days)
     try:
         if c.message.text and c.message.text.startswith("📊"):
-            await c.message.edit_text(text, reply_markup=stats_kb(days))
+            await c.message.edit_text(text, reply_markup=stats_kb(days, sub.lang))
         else:   # кнопка под «Тривоги зараз» — статистику отдельным сообщением
-            await c.message.answer(text, reply_markup=stats_kb(days))
+            await c.message.answer(text, reply_markup=stats_kb(days, sub.lang))
     except TelegramBadRequest:   # текст не изменился
         pass
     await c.answer()
+
+
+OFF_WORDS = ("off", "0", "-", "вимкнути", "выключить")
 
 
 @dp.message(Command("summary"))
 async def cmd_summary(m: Message, command: CommandObject):
     sub = db.get(m.chat.id)
     if not sub:
-        return await reply(m, "Спочатку /start")
+        return await reply(m, T(None, "need_start"))
+    lang = sub.lang
     arg = (command.args or "").strip().lower()
     if not arg:
-        return await reply(m, summary_prompt(sub), reply_markup=summary_kb())
+        return await reply(m, summary_prompt(sub), reply_markup=summary_kb(lang))
     if not await guard(m):
         return
-    if arg in ("off", "0", "-", "вимкнути"):
+    if arg in OFF_WORDS:
         value = None
     else:
         try:
             value = digest.parse_hhmm(arg)
         except ValueError:
-            return await reply(m, "Вкажи час, напр. /summary 7:00 (або /summary off)")
+            return await reply(m, T(lang, "summary_bad"))
     db.update(m.chat.id, summary=value)
-    await reply(m, f"☀️ Ранкове зведення о {value}" if value else "☀️ Ранкове зведення вимкнено")
+    await reply(m, T(lang, "summary_at", x=value) if value else T(lang, "summary_off"))
 
 
 @dp.message(Command("quiet"))
 async def cmd_quiet(m: Message, command: CommandObject):
     sub = db.get(m.chat.id)
     if not sub:
-        return await reply(m, "Спочатку /start")
+        return await reply(m, T(None, "need_start"))
+    lang = sub.lang
     arg = (command.args or "").strip().lower()
     if not arg:
-        return await reply(m, quiet_prompt(sub), reply_markup=quiet_kb())
+        return await reply(m, quiet_prompt(sub), reply_markup=quiet_kb(lang))
     if not await guard(m):
         return
-    if arg in ("off", "0", "-", "вимкнути"):
+    if arg in OFF_WORDS:
         value = None
     else:
         try:
             value = digest.parse_quiet(arg)
         except ValueError:
-            return await reply(m, "Вкажи проміжок, напр. /quiet 23-7 або /quiet 22:30-07:00 "
-                                  "(/quiet off — вимкнути)")
+            return await reply(m, T(lang, "quiet_bad"))
     db.update(m.chat.id, quiet=value)
-    await reply(m, f"🌙 Тихі години {quiet_label(value)}: без звуку, крім тривог"
-                if value else "🌙 Тихі години вимкнено")
+    await reply(m, T(lang, "quiet_set", x=quiet_label(value)) if value else T(lang, "quiet_off"))
 
 
 def summary_prompt(sub: Sub) -> str:
-    now = f"о {sub.summary}" if sub.summary else "вимкнено"
-    return (f"☀️ Ранкове зведення: {now}\n\nЩоранку: графік світла на сьогодні, тривоги за ніч "
-            "і чи є тривога зараз. Коли надсилати? (свій час: /summary 6:30)")
+    now = T(sub.lang, "summary_now", x=sub.summary) if sub.summary else T(sub.lang, "off")
+    return T(sub.lang, "summary_prompt", now=now)
 
 
-def summary_kb() -> InlineKeyboardMarkup:
-    return kb([[(t, f"sm:{t}") for t in SUMMARY_CHOICES], [("вимкнути", "sm:-")]])
+def summary_kb(lang: str | None = None) -> InlineKeyboardMarkup:
+    return kb([[(t, f"sm:{t}") for t in SUMMARY_CHOICES], [(T(lang, "off_btn"), "sm:-")]])
 
 
 def quiet_prompt(sub: Sub) -> str:
-    now = quiet_label(sub.quiet) if sub.quiet else "вимкнено"
-    return (f"🌙 Тихі години: {now}\n\nУ цей час графіки, нагадування і відбої приходять "
-            "без звуку. Тривоги — завжди зі звуком. (свій проміжок: /quiet 22:30-6)")
+    now = quiet_label(sub.quiet) if sub.quiet else T(sub.lang, "off")
+    return T(sub.lang, "quiet_prompt", now=now)
 
 
-def quiet_kb() -> InlineKeyboardMarkup:
-    return kb(chunk([(quiet_label(q), f"qt:{q}") for q in QUIET_CHOICES], 2) + [[("вимкнути", "qt:-")]])
+def quiet_kb(lang: str | None = None) -> InlineKeyboardMarkup:
+    return kb(chunk([(quiet_label(q), f"qt:{q}") for q in QUIET_CHOICES], 2)
+              + [[(T(lang, "off_btn"), "qt:-")]])
 
 
 @dp.message(Command("source"))
 async def cmd_source(m: Message):
     uid = m.from_user.id
+    lang = lang_of(m.chat.id)
     if not config.ADMIN_IDS and db.setting("owner") is None and m.chat.type == "private":
         db.set_setting("owner", str(uid))   # первый, кто спросил в личке, — владелец
         log.info("bot owner set to %s", uid)
     if not is_owner(uid):
-        return await reply(m, "Джерело тривог може змінювати лише власник бота.")
-    await reply(m, source_text(), reply_markup=source_kb())
+        return await reply(m, T(lang, "src_owner_only"))
+    await reply(m, source_text(lang), reply_markup=source_kb(lang))
 
 
 @dp.callback_query(F.data.startswith("src:"))
 async def cb_source(c: CallbackQuery):
+    lang = lang_of(c.message.chat.id)
     if not is_owner(c.from_user.id):
-        return await c.answer("Лише власник бота", show_alert=True)
+        return await c.answer(T(lang, "owner_only"), show_alert=True)
     src = c.data[4:]
     if src in config.SOURCES and src != config.ALERTS_CHAIN[0]:
         alerts.set_first(src)
         db.set_setting("alerts_first", src)
         log.info("alerts source chain set by %s: %s", c.from_user.id, config.ALERTS_CHAIN)
     try:
-        await c.message.edit_text(source_text(), reply_markup=source_kb())
+        await c.message.edit_text(source_text(lang), reply_markup=source_kb(lang))
     except TelegramBadRequest:   # нажали на уже выбранный — текст не изменился
         pass
     await c.answer()
@@ -694,9 +746,10 @@ async def send_backup(chat_id: int, path, caption: str):
 
 async def do_backup(to: list[int]):
     path = backup.make_backup(db.c, backup_dir(), datetime.now(TZ), config.BACKUP_KEEP)
-    caption = f"💾 Копія бази {path.name} ({backup.summary(db.c)})"
     log.info("backup saved: %s", path)
     for uid in to:
+        lang = lang_of(uid)
+        caption = T(lang, "backup_caption", name=path.name, summary=backup.summary(db.c, lang))
         try:
             await send_backup(uid, path, caption)
         except Exception as e:   # владелец не писал боту в личку и т.п. — копия на диске всё равно есть
@@ -720,7 +773,7 @@ async def backup_loop():
 @dp.message(Command("backup"))
 async def cmd_backup(m: Message):
     if m.chat.type != "private" or not is_owner(m.from_user.id):
-        return await reply(m, "Копію бази може отримати лише власник бота в особистих повідомленнях.")
+        return await reply(m, T(lang_of(m.chat.id), "backup_owner_only"))
     await do_backup([m.chat.id])
 
 
@@ -728,11 +781,10 @@ async def cmd_backup(m: Message):
 async def cmd_raion(m: Message, command: CommandObject):
     sub = db.get(m.chat.id)
     if not sub:
-        return await reply(m, "Спочатку /start")
+        return await reply(m, T(None, "need_start"))
     arg = (command.args or "").strip()
     if not arg:
-        return await reply(m, f"Фільтр: {sub.raion or 'вся область'}\n"
-                              "Приклад: /raion Ніжинський, Бахмацька")
+        return await reply(m, T(sub.lang, "raion_now", x=sub.raion or T(sub.lang, "whole_oblast")))
     if not await guard(m):
         return
     db.update(m.chat.id, raion=None if arg.lower() in ("clear", "-") else arg)
@@ -741,24 +793,25 @@ async def cmd_raion(m: Message, command: CommandObject):
 
 @dp.message(Command("remind"))
 async def cmd_remind(m: Message, command: CommandObject):
-    if not db.get(m.chat.id):
-        return await reply(m, "Спочатку /start")
+    sub = db.get(m.chat.id)
+    if not sub:
+        return await reply(m, T(None, "need_start"))
     if not await guard(m):
         return
     try:
         n = int((command.args or "").strip())
         assert 0 <= n <= 180
     except (ValueError, AssertionError):
-        return await reply(m, "Вкажи хвилини від 0 до 180, напр. /remind 30")
+        return await reply(m, T(sub.lang, "remind_bad"))
     db.update(m.chat.id, remind=n)
-    await reply(m, f"⏰ Нагадуватиму за {n} хв")
+    await reply(m, T(sub.lang, "remind_set", n=n) if n else T(sub.lang, "d_remind_off"))
 
 
-@dp.message(F.text == BTN_SVET)
+@dp.message(BTN_SVET)
 async def btn_svet(m: Message):
     sub = db.get(m.chat.id)
     if not sub:
-        return await reply(m, "Спочатку /start")
+        return await reply(m, T(None, "need_start"))
     await reply(m, schedule_text(sub), reply_markup=svet_kb(sub))
 
 
@@ -766,7 +819,7 @@ async def btn_svet(m: Message):
 async def cmd_svet(m: Message, command: CommandObject):
     sub = db.get(m.chat.id)
     if not sub:
-        return await reply(m, "Спочатку /start")
+        return await reply(m, T(None, "need_start"))
     args = (command.args or "").split()
     if not args:
         return await reply(m, schedule_text(sub), reply_markup=svet_kb(sub))
@@ -774,7 +827,7 @@ async def cmd_svet(m: Message, command: CommandObject):
         return
     if args[0] == "clear":
         db.override_clear(m.chat.id)
-        return await reply(m, "Ручні правки прибрано.\n" + schedule_text(sub))
+        return await reply(m, T(sub.lang, "manual_cleared") + "\n" + schedule_text(sub))
     day = datetime.now(TZ).date()
     if args[0].lower() in ("zavtra", "завтра"):
         day += timedelta(days=1)
@@ -785,16 +838,16 @@ async def cmd_svet(m: Message, command: CommandObject):
         try:
             intervals = power.parse_intervals(args)
         except ValueError as e:
-            return await reply(m, f"Не зрозумів інтервал: {e}\nПриклад: /svet 06:00-09:00 15-18")
+            return await reply(m, T(sub.lang, "bad_interval", x=e))
     db.override_put(m.chat.id, day.isoformat(), intervals)
-    await reply(m, "✍️ " + power.fmt_day(day.isoformat(), intervals))
+    await reply(m, "✍️ " + power.fmt_day(day.isoformat(), intervals, sub.lang))
 
 
 # ---------- кнопки ----------
 async def cb_guard(c: CallbackQuery) -> bool:
     if await is_admin(c.message.chat.id, c.message.chat.type, c.from_user.id):
         return True
-    await c.answer("Лише адміни групи", show_alert=True)
+    await c.answer(T(lang_of(c.message.chat.id), "admins_only_short"), show_alert=True)
     return False
 
 
@@ -803,25 +856,25 @@ async def cb_set(c: CallbackQuery):
     if not await cb_guard(c):
         return
     sub = db.get(c.message.chat.id)
+    lang = sub.lang if sub else None
     if c.data == "set:ob" or not sub:
-        await c.message.edit_text(OBLAST_PROMPT, reply_markup=oblast_kb(sub.oblasts if sub else []))
+        await c.message.edit_text(oblast_prompt(lang), reply_markup=oblast_kb(sub.oblasts if sub else [], lang))
+    elif c.data == "set:lg":
+        await c.message.edit_text(T(None, "lang_pick"), reply_markup=lang_kb("s"))
     elif c.data == "set:rm":
-        btns = [("вимкнути" if n == 0 else f"{n} хв", f"rm:{n}") for n in REMIND_CHOICES]
-        await c.message.edit_text(f"Зараз: за {sub.remind} хв. За скільки попереджати "
-                                  "про відключення і включення?", reply_markup=kb([btns]))
+        btns = [(T(lang, "off_btn") if n == 0 else T(lang, "remind_min", n=n), f"rm:{n}")
+                for n in REMIND_CHOICES]
+        await c.message.edit_text(T(lang, "remind_now", n=sub.remind), reply_markup=kb([btns]))
     elif c.data == "set:sm":
-        await c.message.edit_text(summary_prompt(sub), reply_markup=summary_kb())
+        await c.message.edit_text(summary_prompt(sub), reply_markup=summary_kb(lang))
     elif c.data == "set:qt":
-        await c.message.edit_text(quiet_prompt(sub), reply_markup=quiet_kb())
+        await c.message.edit_text(quiet_prompt(sub), reply_markup=quiet_kb(lang))
     elif c.data == "set:rn":
         await c.message.edit_text(
-            f"🔎 Фільтр: {sub.raion or 'вся область'}\n\n"
-            "Щоб отримувати тривоги лише на всю область + свої райони/громади, надішли:\n"
-            "(при кількох областях фільтр діє на всі — перелічи райони кожної)\n"
-            "/raion Ніжинський, Бахмацька",
-            reply_markup=kb([[("Вся область", "rn:clear")]]))
+            T(lang, "raion_prompt", x=sub.raion or T(lang, "whole_oblast")),
+            reply_markup=kb([[(T(lang, "whole_oblast_btn"), "rn:clear")]]))
     else:
-        await c.message.edit_text("Чий графік відключень світла?", reply_markup=power_kb(sub.oblasts))
+        await c.message.edit_text(T(lang, "whose_power"), reply_markup=power_kb(sub.oblasts, lang=lang))
     await c.answer()
 
 
@@ -829,14 +882,20 @@ async def cb_set(c: CallbackQuery):
 async def cb_all_queues(c: CallbackQuery):
     sub = db.get(c.message.chat.id)
     if not sub or not sub.power:
-        return await c.answer("Спочатку обери постачальника в ⚙️ Налаштування", show_alert=True)
+        return await c.answer(T(sub.lang if sub else None, "need_provider_settings"), show_alert=True)
     offset = int(c.data[4:])
-    other = ("➡️ Завтра", "all:1") if offset == 0 else ("⬅️ Сьогодні", "all:0")
+    other = (T(sub.lang, "tomorrow_btn"), "all:1") if offset == 0 else (T(sub.lang, "today_btn"), "all:0")
     try:
         await c.message.edit_text(all_queues_text(sub, offset), reply_markup=kb([[other]]))
     except TelegramBadRequest:  # текст не изменился
         pass
     await c.answer()
+
+
+async def show_settings(c: CallbackQuery) -> Sub:
+    sub = db.get(c.message.chat.id)
+    await c.message.edit_text(describe(sub), reply_markup=settings_kb(is_owner(c.from_user.id), sub.lang))
+    return sub
 
 
 @dp.callback_query(F.data.startswith("rm:"))
@@ -845,8 +904,8 @@ async def cb_remind(c: CallbackQuery):
         return
     n = int(c.data[3:])
     db.update(c.message.chat.id, remind=n)
-    await c.message.edit_text(describe(db.get(c.message.chat.id)), reply_markup=settings_kb(is_owner(c.from_user.id)))
-    await c.answer("Без нагадувань" if n == 0 else f"Нагадуватиму за {n} хв")
+    sub = await show_settings(c)
+    await c.answer(T(sub.lang, "remind_none") if n == 0 else T(sub.lang, "remind_cb", n=n))
 
 
 @dp.callback_query(F.data.startswith("sm:") | F.data.startswith("qt:"))
@@ -856,14 +915,14 @@ async def cb_summary_quiet(c: CallbackQuery):
     kind, value = c.data[:2], c.data[3:]
     ok = SUMMARY_CHOICES if kind == "sm" else QUIET_CHOICES
     value = value if value in ok else None
+    lang = lang_of(c.message.chat.id)
     if kind == "sm":
         db.update(c.message.chat.id, summary=value)
-        note = f"Зведення о {value}" if value else "Зведення вимкнено"
+        note = T(lang, "summary_cb", x=value) if value else T(lang, "summary_cb_off")
     else:
         db.update(c.message.chat.id, quiet=value)
-        note = f"Тихі години {quiet_label(value)}" if value else "Тихі години вимкнено"
-    await c.message.edit_text(describe(db.get(c.message.chat.id)),
-                              reply_markup=settings_kb(is_owner(c.from_user.id)))
+        note = T(lang, "quiet_cb", x=quiet_label(value)) if value else T(lang, "quiet_cb_off")
+    await show_settings(c)
     await c.answer(note)
 
 
@@ -872,7 +931,7 @@ async def cb_raion_clear(c: CallbackQuery):
     if not await cb_guard(c):
         return
     db.update(c.message.chat.id, raion=None)
-    await c.message.edit_text(describe(db.get(c.message.chat.id)), reply_markup=settings_kb(is_owner(c.from_user.id)))
+    await show_settings(c)
     await c.answer()
 
 
@@ -882,16 +941,17 @@ async def cb_oblast(c: CallbackQuery):
         return
     oblast = OBLASTS[int(c.data[3:])]
     chat = c.message.chat
-    sel = db.ensure(chat.id, chat.title or chat.full_name).oblasts
+    sub = db.ensure(chat.id, chat.title or chat.full_name)
+    sel, lang = sub.oblasts, sub.lang
     if oblast in sel:
         sel.remove(oblast)
     elif len(sel) >= MAX_OBLASTS:
-        return await c.answer(f"Не більше {MAX_OBLASTS} областей", show_alert=True)
+        return await c.answer(T(lang, "max_oblasts", n=MAX_OBLASTS), show_alert=True)
     else:
         sel.append(oblast)
     db.update(chat.id, oblast=",".join(sel) or None, **({} if sel else {"raion": None}))
-    await c.message.edit_reply_markup(reply_markup=oblast_kb(sel))
-    await c.answer(("✅ " if oblast in sel else "Прибрано ") + oblast)
+    await c.message.edit_reply_markup(reply_markup=oblast_kb(sel, lang))
+    await c.answer(T(lang, "added" if oblast in sel else "removed", x=i18n.oblast(oblast, lang)))
 
 
 @dp.callback_query(F.data == "obd")
@@ -900,9 +960,10 @@ async def cb_oblast_done(c: CallbackQuery):
         return
     sub = db.get(c.message.chat.id)
     if not sub or not sub.oblasts:
-        return await c.answer("Познач хоча б одну область", show_alert=True)
-    await c.message.edit_text(f"📍 {', '.join(sub.oblasts)}\n\nЧий графік відключень світла?",
-                              reply_markup=power_kb(sub.oblasts))
+        return await c.answer(T(sub.lang if sub else None, "pick_oblast"), show_alert=True)
+    names = ", ".join(i18n.oblast(o, sub.lang) for o in sub.oblasts)
+    await c.message.edit_text(f"📍 {names}\n\n" + T(sub.lang, "whose_power"),
+                              reply_markup=power_kb(sub.oblasts, lang=sub.lang))
     await c.answer()
 
 
@@ -912,28 +973,28 @@ async def cb_power(c: CallbackQuery):
         return
     chat_id = c.message.chat.id
     sub = db.get(chat_id) or db.ensure(chat_id, c.message.chat.title)
+    lang = sub.lang
     key = c.data[3:]
     if key == "*":
-        await c.message.edit_text("Обери постачальника:", reply_markup=power_kb(sub.oblasts, True))
+        await c.message.edit_text(T(lang, "pick_provider"), reply_markup=power_kb(sub.oblasts, True, lang))
         return await c.answer()
     if key == "-":
         db.update(chat_id, power=None, queue=None)
-        await c.message.edit_text("Готово!\n\n" + describe(db.get(chat_id)))
-        await reply(c.message, "Кнопки меню — внизу 👇", reply_markup=MENU)
+        await c.message.edit_text(T(lang, "done") + "\n\n" + describe(db.get(chat_id)))
+        await reply(c.message, T(lang, "menu_below"))
         return await c.answer()
-    await c.answer("Завантажую графік…")
+    await c.answer(T(lang, "loading"))
     try:
         await refresh_source(key)
     except Exception as e:  # noqa: BLE001
         log.warning("source %s: %s", key, e)
     queues = sorted(source_cache.get(key, ({}, ""))[0], key=power.queue_sort_key)
     if not queues:
-        return await c.message.edit_text("Не вдалося завантажити графік, спробуй пізніше: /settings")
+        return await c.message.edit_text(T(lang, "load_failed"))
     keep = [q for q in sub.queues if q in queues] if sub.power == key else []
     db.update(chat_id, power=key, queue=",".join(keep) or None)
-    await c.message.edit_text(
-        f"{POWER_SOURCES[key][0]}\nПозначь свою чергу (можна до {MAX_QUEUES}, напр. дім і дача) "
-        "і натисни «Готово»:", reply_markup=queue_kb(queues, keep))
+    await c.message.edit_text(T(lang, "queue_prompt", name=POWER_SOURCES[key][0], n=MAX_QUEUES),
+                              reply_markup=queue_kb(queues, keep, lang))
 
 
 @dp.callback_query(F.data.startswith("q:"))
@@ -943,13 +1004,14 @@ async def cb_queue(c: CallbackQuery):
     chat_id = c.message.chat.id
     sub = db.get(chat_id)
     if not sub or not sub.power:
-        return await c.answer("Спочатку обери постачальника", show_alert=True)
+        return await c.answer(T(sub.lang if sub else None, "need_provider"), show_alert=True)
+    lang = sub.lang
     q = c.data[2:]
     sel = sub.queues
     if q in sel:
         sel.remove(q)
     elif len(sel) >= MAX_QUEUES:
-        return await c.answer(f"Не більше {MAX_QUEUES} черг", show_alert=True)
+        return await c.answer(T(lang, "max_queues", n=MAX_QUEUES), show_alert=True)
     else:
         sel.append(q)
     sel.sort(key=power.queue_sort_key)
@@ -960,8 +1022,8 @@ async def cb_queue(c: CallbackQuery):
         except Exception as e:  # noqa: BLE001
             log.warning("source %s: %s", sub.power, e)
     queues = sorted(source_cache.get(sub.power, ({}, ""))[0], key=power.queue_sort_key) or sel
-    await c.message.edit_reply_markup(reply_markup=queue_kb(queues, sel))
-    await c.answer(("✅ " if q in sel else "Прибрано ") + q)
+    await c.message.edit_reply_markup(reply_markup=queue_kb(queues, sel, lang))
+    await c.answer(T(lang, "added" if q in sel else "removed", x=q))
 
 
 @dp.callback_query(F.data == "qd")
@@ -970,17 +1032,17 @@ async def cb_queue_done(c: CallbackQuery):
         return
     sub = db.get(c.message.chat.id)
     if not sub or not sub.queues:
-        return await c.answer("Познач хоча б одну чергу", show_alert=True)
-    await c.message.edit_text("Готово!\n\n" + describe(sub) + "\n\n" + schedule_text(sub),
+        return await c.answer(T(sub.lang if sub else None, "pick_queue"), show_alert=True)
+    await c.message.edit_text(T(sub.lang, "done") + "\n\n" + describe(sub) + "\n\n" + schedule_text(sub),
                               reply_markup=svet_kb(sub))
-    await reply(c.message, "Кнопки меню — внизу 👇", reply_markup=MENU)
+    await reply(c.message, T(sub.lang, "menu_below"))
     await c.answer()
 
 
 @dp.message(F.chat.type == "private")
 async def fallback(m: Message):
     # любое непонятное сообщение в личке возвращает кнопки меню
-    await reply(m, "Кнопки меню — внизу 👇")
+    await reply(m, T(lang_of(m.chat.id), "menu_below"))
 
 
 # ---------- запуск ----------
@@ -1000,6 +1062,16 @@ async def supervise(loop_fn):
             await asyncio.sleep(30)
 
 
+COMMANDS = ("start", "status", "svet", "stats", "settings", "lang", "help")
+
+
+async def set_commands():
+    """Меню команд Telegram: по умолчанию украинское, для русскоязычного Telegram — русское."""
+    for lang in i18n.TEXTS:
+        cmds = [BotCommand(command=c, description=T(lang, f"cmd_{c}")) for c in COMMANDS]
+        await bot.set_my_commands(cmds, language_code=None if lang == i18n.DEFAULT else lang)
+
+
 async def main():
     global db, bot, http
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -1013,14 +1085,7 @@ async def main():
              " → ".join(alerts.source_name(s) for s in config.ALERTS_CHAIN))
     bot = Bot(config.BOT_TOKEN)
     http = aiohttp.ClientSession()
-    await bot.set_my_commands([
-        BotCommand(command="start", description="Налаштувати"),
-        BotCommand(command="status", description="Тривоги зараз"),
-        BotCommand(command="svet", description="Графік світла"),
-        BotCommand(command="stats", description="Статистика тривог"),
-        BotCommand(command="settings", description="Налаштування"),
-        BotCommand(command="help", description="Довідка"),
-    ])
+    await set_commands()
     loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop]
     tasks = [asyncio.create_task(supervise(f)) for f in loops]
     try:

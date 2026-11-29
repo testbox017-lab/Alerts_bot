@@ -6,7 +6,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import aiohttp
 
-from . import config
+from . import config, i18n
 from .config import TZ
 
 Interval = list[str]  # ["06:00", "09:30"]
@@ -212,16 +212,15 @@ def health_problem(now: datetime, last_ok: datetime, updated_at: datetime | None
     return None
 
 
-def fmt_health(problem: str | None, name: str, updated_at: datetime | None, site: str | None) -> str:
-    check = f"\nПеревір графік на сайті: {site}" if site else "\nПеревір графік на сайті обленерго."
+def fmt_health(problem: str | None, name: str, updated_at: datetime | None, site: str | None,
+               lang: str | None = None) -> str:
+    check = "\n" + (i18n.t(lang, "health_site", site=site) if site else i18n.t(lang, "health_site_any"))
     if problem == "unreachable":
-        return (f"⚠️ Не вдається завантажити графік «{name}» вже понад "
-                f"{config.POWER_UNREACHABLE_MIN} хв. Графік у боті може бути застарілим.{check}")
+        return i18n.t(lang, "health_unreachable", name=name, min=config.POWER_UNREACHABLE_MIN) + check
     if problem == "stale":
-        when = f" (останнє: {updated_at.astimezone(TZ):%d.%m %H:%M})" if updated_at else ""
-        return (f"⚠️ Графік «{name}» не оновлювався понад {config.POWER_STALE_HOURS} год{when}. "
-                f"Можливо, джерело перестало працювати.{check}")
-    return f"✅ Графік «{name}» знову оновлюється."
+        when = i18n.t(lang, "health_last", x=f"{updated_at.astimezone(TZ):%d.%m %H:%M}") if updated_at else ""
+        return i18n.t(lang, "health_stale", name=name, hours=config.POWER_STALE_HOURS, when=when) + check
+    return i18n.t(lang, "health_ok", name=name)
 
 
 # ---------- ручной ввод ----------
@@ -277,7 +276,7 @@ def due_reminders(by_day: dict[str, list[Interval]], now: datetime, before_min: 
     return out
 
 
-def fmt_day(day: str, iv: list[Interval]) -> str:
+def fmt_day(day: str, iv: list[Interval], lang: str | None = None) -> str:
     d = date.fromisoformat(day)
-    body = ", ".join(f"{a}–{b}" for a, b in iv) if iv else "без відключень"
+    body = ", ".join(f"{a}–{b}" for a, b in iv) if iv else i18n.t(lang, "no_outages")
     return f"{d:%d.%m}: {body}"

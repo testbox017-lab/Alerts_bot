@@ -19,7 +19,7 @@ In other oblasts alerts still work, and the outage schedule can be entered by ha
 
 ## Buttons and commands
 
-After `/start` a menu appears at the bottom of the screen: **💡 Power schedule**, **🚨 Alerts now**, **⚙️ Settings** (oblast, queue, reminders, raions, morning summary, quiet hours, all with buttons) and **❓ Help**. The bot's interface is in Ukrainian. The same actions are available as commands:
+After `/start` a menu appears at the bottom of the screen: **💡 Power schedule**, **🚨 Alerts now**, **⚙️ Settings** (oblast, queue, reminders, raions, morning summary, quiet hours, language, all with buttons) and **❓ Help**. The bot speaks Ukrainian (default) or Russian: the language is picked on the first `/start` and can be changed per chat in ⚙️ → 🌐 Мова or with `/lang`. Raion and hromada names always stay in Ukrainian, as the alert source gives them. The same actions are available as commands:
 
 | Command | What it does |
 |---|---|
@@ -33,6 +33,7 @@ After `/start` a menu appears at the bottom of the screen: **💡 Power schedule
 | `/stats` | alert statistics for your oblasts: today and the last 7 days (also the "📊 Статистика" button under "🚨 Alerts now") |
 | `/summary 7:00` | morning summary: today's power schedule, alerts overnight (since 22:00) and whether an alert is active now; `/summary off` turns it off |
 | `/quiet 23-7` | quiet hours: schedules, reminders and all-clears arrive silently, alerts always ring; `/quiet off` turns it off |
+| `/lang` | bot language: Ukrainian / Russian (admins only in groups) |
 | `/stop` | unsubscribe |
 
 In groups only admins can change settings. Commands always work; for the menu buttons to work in a group, make the bot a group admin (or disable its privacy mode in @BotFather → `/setprivacy` → Disable).

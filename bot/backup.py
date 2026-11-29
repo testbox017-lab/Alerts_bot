@@ -9,6 +9,8 @@ import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
 
+from . import i18n
+
 PREFIX = "bot-"
 SUFFIX = ".db"
 
@@ -43,8 +45,8 @@ def next_run(now: datetime, hour: int) -> datetime:
     return t if t > now else t + timedelta(days=1)
 
 
-def summary(conn: sqlite3.Connection) -> str:
+def summary(conn: sqlite3.Connection, lang: str | None = None) -> str:
     """Короткая подпись к файлу: сколько чатов и ручных графиков в копии."""
     subs = conn.execute("SELECT COUNT(*) FROM subs").fetchone()[0]
     ov = conn.execute("SELECT COUNT(*) FROM overrides").fetchone()[0]
-    return f"чатів: {subs}, ручних графіків: {ov}"
+    return i18n.t(lang, "backup_summary", subs=subs, ov=ov)
