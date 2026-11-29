@@ -5,21 +5,16 @@ import time
 
 import aiohttp
 
-from . import config, ukrainealarm
+from . import config, i18n, ukrainealarm
 
 ACTIVE_URL = "https://api.alerts.in.ua/v1/alerts/active.json"
 
-ALERT_TYPES = {
-    "air_raid": "🚨 Повітряна тривога",
-    "artillery_shelling": "💥 Загроза артобстрілу",
-    "urban_fights": "⚔️ Вуличні бої",
-    "chemical": "☣️ Хімічна загроза",
-    "nuclear": "☢️ Радіаційна загроза",
-}
+# типы тревог; тексты — в i18n под теми же ключами
+ALERT_TYPES = ("air_raid", "artillery_shelling", "urban_fights", "chemical", "nuclear")
 
 
 SOURCE_NAMES = {"ukrainealarm": "ukrainealarm.com", "alertsinua": "alerts.in.ua",
-                "mirror": "ukrainealarm.com (дзеркало siren.pp.ua)"}
+                "mirror": "ukrainealarm.com ({mirror} siren.pp.ua)"}
 
 
 log = logging.getLogger("bot")
@@ -63,10 +58,10 @@ def err_text(e: BaseException) -> str:
     return f"{type(e).__name__}: {str(e)[:200]}"
 
 
-def source_name(source: str | None = None) -> str:
+def source_name(source: str | None = None, lang: str | None = None) -> str:
     """Человекочитаемое название источника (по умолчанию — того, что работает сейчас)."""
     src = source or current_source()
-    return SOURCE_NAMES.get(src, src)
+    return SOURCE_NAMES.get(src, src).replace("{mirror}", i18n.t(lang, "mirror"))
 
 
 async def _fetch_from(session: aiohttp.ClientSession, source: str) -> dict[str, dict]:
@@ -167,22 +162,24 @@ def matches(a: dict, oblast: str | None, raion: str | None) -> bool:
     return any(f in hay for f in filters)
 
 
-def place(a: dict, with_oblast: bool = False) -> str:
-    """Название локации; при нескольких областях у чата — с областью в скобках."""
+def place(a: dict, with_oblast: bool = False, lang: str | None = None) -> str:
+    """Название локации; при нескольких областях у чата — с областью в скобках.
+    Области переводятся на язык чата, районы и громады — как в источнике."""
     title = a.get("location_title") or ""
     ob = a.get("location_oblast") or ""
     if with_oblast and ob and _norm(ob) != _norm(title):
-        return f'{title} ({ob.replace(" область", " обл.")})'
-    return title
+        return f'{title} ({i18n.oblast_short(ob, lang)})'
+    return i18n.oblast(title, lang)
 
 
-def fmt_alert(a: dict, with_oblast: bool = False) -> str:
-    kind = ALERT_TYPES.get(a.get("alert_type"), a.get("alert_type") or "Тривога")
-    return f'{kind}: {place(a, with_oblast)}'
+def fmt_alert(a: dict, with_oblast: bool = False, lang: str | None = None) -> str:
+    typ = a.get("alert_type")
+    kind = i18n.t(lang, typ) if typ in ALERT_TYPES else (typ or i18n.t(lang, "alert_other"))
+    return f'{kind}: {place(a, with_oblast, lang)}'
 
 
-def fmt_clear(a: dict, with_oblast: bool = False) -> str:
-    return f'✅ Відбій: {place(a, with_oblast)}'
+def fmt_clear(a: dict, with_oblast: bool = False, lang: str | None = None) -> str:
+    return i18n.t(lang, "clear", x=place(a, with_oblast, lang))
 
 
 def _sort_key(a: dict) -> tuple:
@@ -196,7 +193,7 @@ def _sort_key(a: dict) -> tuple:
             title.lower(), a.get("alert_type") or "")
 
 
-def fmt_list(items, oblasts: list[str]) -> str:
+def fmt_list(items, oblasts: list[str], lang: str | None = None) -> str:
     """Список текущих тревог чата, сгруппированный по областям.
 
     Области — в порядке, выбранном в чате (главная первая); при одной
@@ -211,8 +208,8 @@ def fmt_list(items, oblasts: list[str]) -> str:
     many = len(oblasts) > 1
     blocks = []
     for ob in keys:
-        lines = [fmt_alert(a) for a in sorted(groups[ob], key=_sort_key)]
+        lines = [fmt_alert(a, lang=lang) for a in sorted(groups[ob], key=_sort_key)]
         if many:
-            lines.insert(0, f"📍 {ob}")
+            lines.insert(0, f"📍 {i18n.oblast(ob, lang)}")
         blocks.append("\n".join(lines))
     return ("\n\n" if many else "\n").join(blocks)

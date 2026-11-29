@@ -50,8 +50,8 @@ CREATE TABLE IF NOT EXISTS alert_log (
 CREATE INDEX IF NOT EXISTS alert_log_open ON alert_log(key, end_ts);
 """
 # столбцы, добавленные после первого запуска: (имя, определение)
-SUB_COLUMNS_ADDED = [("summary", "TEXT"), ("quiet", "TEXT")]
-SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet"
+SUB_COLUMNS_ADDED = [("summary", "TEXT"), ("quiet", "TEXT"), ("lang", "TEXT")]
+SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet,lang"
 
 
 @dataclass
@@ -65,6 +65,7 @@ class Sub:
     remind: int
     summary: str | None = None  # время утренней сводки «07:00» или None — выключена
     quiet: str | None = None    # тихие часы «23:00-07:00» или None
+    lang: str | None = None     # язык чата "uk"/"ru"; None — украинский (как было до выбора языка)
 
     @property
     def oblasts(self) -> list[str]:

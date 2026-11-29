@@ -3,7 +3,7 @@
 import re
 from datetime import datetime, time, timedelta
 
-from . import alerts
+from . import alerts, i18n
 
 # ---------- время ----------
 _HHMM_RE = re.compile(r"^(\d{1,2})(?:[:.](\d{2}))?$")
@@ -85,55 +85,53 @@ def oblast_stats(rows: list[Row], oblast: str, raion: str | None,
     return len(merged), sum(e - s for s, e in merged)
 
 
-def fmt_duration(sec: float) -> str:
+def fmt_duration(sec: float, lang: str | None = None) -> str:
     m = round(sec / 60)
     h, m = divmod(m, 60)
     if h and m:
-        return f"{h} год {m} хв"
-    return f"{h} год" if h else f"{m} хв"
+        return i18n.t(lang, "dur_hm", h=h, m=m)
+    return i18n.t(lang, "dur_h", h=h) if h else i18n.t(lang, "dur_m", m=m)
 
 
-def count_word(n: int) -> str:
-    if n % 10 == 1 and n % 100 != 11:
-        return "тривога"
-    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
-        return "тривоги"
-    return "тривог"
+def count_word(n: int, lang: str | None = None) -> str:
+    return i18n.plural(lang, n, "alert_1", "alert_2", "alert_5")
 
 
 def stats_lines(rows: list[Row], oblasts: list[str], raion: str | None,
-                since: float, until: float) -> list[str]:
+                since: float, until: float, lang: str | None = None) -> list[str]:
     lines = []
     for ob in oblasts:
         n, sec = oblast_stats(rows, ob, raion, since, until)
-        name = ob.replace(" область", " обл.")
-        lines.append(f"{name}: {n} {count_word(n)}, разом {fmt_duration(sec)}"
-                     if n else f"{name}: тривог не було")
+        name = i18n.oblast_short(ob, lang)
+        lines.append(i18n.t(lang, "stat_line", name=name, n=n, word=count_word(n, lang),
+                            dur=fmt_duration(sec, lang))
+                     if n else i18n.t(lang, "stat_none", name=name))
     return lines
 
 
 def stats_text(rows: list[Row], oblasts: list[str], raion: str | None,
-               now: datetime, days: int, since_log: float | None) -> str:
+               now: datetime, days: int, since_log: float | None, lang: str | None = None) -> str:
     """Статистика за сегодня (days=1, с 00:00) или за последние 7 дней."""
     if days == 1:
         start = datetime.combine(now.date(), time(0), now.tzinfo)
-        title = "📊 Тривоги сьогодні (з 00:00)"
+        title = i18n.t(lang, "stats_today")
     else:
         start = now - timedelta(days=days)
-        title = f"📊 Тривоги за {days} днів"
+        title = i18n.t(lang, "stats_days", n=days)
     since = start.timestamp()
-    text = title + ("\n(лише райони з фільтра /raion і тривоги на всю область)" if raion else "")
-    text += "\n\n" + "\n".join(stats_lines(rows, oblasts, raion, since, now.timestamp()))
+    text = title + ("\n" + i18n.t(lang, "stats_raion") if raion else "")
+    text += "\n\n" + "\n".join(stats_lines(rows, oblasts, raion, since, now.timestamp(), lang))
     if since_log is None or since_log > since:
         first = datetime.fromtimestamp(since_log, now.tzinfo) if since_log else now
-        text += f"\n\nℹ️ Бот рахує тривоги з {first:%d.%m %H:%M}, раніші не враховано."
+        text += "\n\n" + i18n.t(lang, "stats_since", x=f"{first:%d.%m %H:%M}")
     return text
 
 
-def night_text(rows: list[Row], oblasts: list[str], raion: str | None, now: datetime) -> str:
+def night_text(rows: list[Row], oblasts: list[str], raion: str | None, now: datetime,
+               lang: str | None = None) -> str:
     """Тревоги за ночь: с 22:00 вчера до сейчас."""
     start = datetime.combine(now.date() - timedelta(days=1), time(22), now.tzinfo)
-    lines = stats_lines(rows, oblasts, raion, start.timestamp(), now.timestamp())
+    lines = stats_lines(rows, oblasts, raion, start.timestamp(), now.timestamp(), lang)
     if len(oblasts) == 1:
         lines = [ln.split(": ", 1)[1] for ln in lines]
-    return "🌙 За ніч (з 22:00): " + ("\n" if len(lines) > 1 else "") + "\n".join(lines)
+    return i18n.t(lang, "night") + ("\n" if len(lines) > 1 else "") + "\n".join(lines)
