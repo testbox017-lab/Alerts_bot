@@ -3,6 +3,7 @@ from datetime import datetime
 import pytest
 
 from bot import power
+from bot.db import power_fields
 from bot.config import TZ
 from bot.db import DB
 
@@ -75,14 +76,52 @@ def test_db_multiple_queues_with_override():
     db.sched_put("kyiv", "1.1", "2026-11-20", [["06:00", "09:00"]])
     db.sched_put("kyiv", "3.1", "2026-11-20", [["10:00", "12:00"]])
     sub = db.get(1)
-    assert sub.queues == ["1.1", "3.1"]
+    assert sub.queues_of("kyiv") == ["1.1", "3.1"]
     assert db.schedules_for(sub, "2026-11-20") == {
-        "1.1": {"2026-11-20": [["06:00", "09:00"]]},
-        "3.1": {"2026-11-20": [["10:00", "12:00"]]}}
+        ("kyiv", "1.1"): {"2026-11-20": [["06:00", "09:00"]]},
+        ("kyiv", "3.1"): {"2026-11-20": [["10:00", "12:00"]]}}
     db.override_put(1, "2026-11-20", [])
-    assert db.schedules_for(sub, "2026-11-20") == {"1.1": {"2026-11-20": []}, "3.1": {"2026-11-20": []}}
+    assert db.schedules_for(sub, "2026-11-20") == {("kyiv", "1.1"): {"2026-11-20": []},
+                                                   ("kyiv", "3.1"): {"2026-11-20": []}}
     db.update(1, queue=None)
-    assert db.schedules_for(db.get(1), "2026-11-20") == {"": {"2026-11-20": []}}
+    assert db.schedules_for(db.get(1), "2026-11-20") == {("", ""): {"2026-11-20": []}}
+
+
+def test_several_oblasts_queues_and_manual_only_for_main():
+    db = DB(":memory:")
+    db.ensure(1, "me")
+    db.update(1, **power_fields({"chernihiv": ["1.1"], "kyiv": ["2.1", "3.2"]}))
+    sub = db.get(1)
+    assert sub.power == "chernihiv,kyiv" and sub.queue == "chernihiv:1.1,kyiv:2.1,kyiv:3.2"
+    assert sub.power_queues == {"chernihiv": ["1.1"], "kyiv": ["2.1", "3.2"]}
+    assert sub.main_power == "chernihiv" and db.used_sources() == {"chernihiv", "kyiv"}
+    db.sched_put("chernihiv", "1.1", "2026-11-20", [["06:00", "09:00"]])
+    db.sched_put("kyiv", "2.1", "2026-11-20", [["10:00", "12:00"]])
+    db.override_put(1, "2026-11-20", [["18:00", "20:00"]])
+    got = db.schedules_for(sub, "2026-11-20")
+    assert list(got) == [("chernihiv", "1.1"), ("kyiv", "2.1"), ("kyiv", "3.2")]
+    assert got[("chernihiv", "1.1")] == {"2026-11-20": [["18:00", "20:00"]]}   # ручная правка
+    assert got[("kyiv", "2.1")] == {"2026-11-20": [["10:00", "12:00"]]}        # не трогается
+    assert got[("kyiv", "3.2")] == {}
+
+
+def test_migrate_old_queue_format(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE subs (chat_id INTEGER PRIMARY KEY, title TEXT, oblast TEXT, raion TEXT, "
+              "power TEXT, queue TEXT, remind INTEGER NOT NULL DEFAULT 30)")
+    c.execute("INSERT INTO subs(chat_id, power, queue) VALUES (1, 'chernihiv', '1.1,3.2')")
+    c.execute("INSERT INTO subs(chat_id, power, queue) VALUES (2, 'kyiv', NULL)")
+    c.execute("INSERT INTO subs(chat_id, power, queue) VALUES (3, NULL, NULL)")
+    c.commit()
+    c.close()
+    db = DB(path)
+    assert db.get(1).queue == "chernihiv:1.1,chernihiv:3.2"
+    assert db.get(1).power_queues == {"chernihiv": ["1.1", "3.2"]}
+    assert db.get(2).power_queues == {"kyiv": []} and db.get(3).power_queues == {}
+    db.c.close()
+    assert DB(path).get(1).queue == "chernihiv:1.1,chernihiv:3.2"   # второй запуск ничего не меняет
 
 
 def test_health_problem():
