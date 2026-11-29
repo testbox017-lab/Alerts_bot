@@ -21,14 +21,14 @@ Every alert carries a level mark, like the colours on alert maps: 🔴 means the
 
 ## Buttons and commands
 
-After `/start` a menu appears at the bottom of the screen: **💡 Power schedule**, **🚨 Alerts now**, **⚙️ Settings** (oblasts, queues, reminders, raions, morning summary, quiet hours, language, all with buttons) and **❓ Help**. The bot speaks Ukrainian (default) or Russian: the language is picked on the first `/start` and can be changed per chat in ⚙️ → 🌐 Мова or with `/lang`. Raion and hromada names always stay in Ukrainian, as the alert source gives them. The same actions are available as commands:
+After `/start` a menu appears at the bottom of the screen: **💡 Power schedule**, **🚨 Alerts now**, **⚙️ Settings** (oblasts and raions, power and queues, reminders, morning summary, quiet hours, language, all with buttons) and **❓ Help**. The bot speaks Ukrainian (default) or Russian: the language is picked on the first `/start` and can be changed per chat in ⚙️ → 🌐 Мова or with `/lang`. Raion and hromada names always stay in Ukrainian, as the alert source gives them. The same actions are available as commands:
 
 | Command | What it does |
 |---|---|
 | `/start` | choose oblasts and queues |
 | `/settings` | current settings with "change" buttons |
 | `/status` | active alerts right now |
-| `/raion` | pick raions and hromadas with buttons (⚙️ → 🔎 Райони): oblast → raion → "whole raion" or single hromadas marked ✅; a pick applies only to its own oblast |
+| `/raion` | pick raions and hromadas with buttons (⚙️ → 📍 Області й райони: the chat's oblasts → ✏️ change oblasts or tap an oblast): oblast → raion → "whole raion" or single hromadas marked ✅; a pick applies only to its own oblast |
 | `/raion Ніжинський, Бахмацька` | the same as text: whole-oblast alerts plus these raions/hromadas in all the chat's oblasts; `/raion clear` for the whole oblast |
 | `/svet` | schedule for today and tomorrow (the "📋 All queues" button shows every queue of the provider; with several oblasts there is one button per oblast) |
 | `/svet 06:00-09:00 15-18` | manual override for today (`/svet zavtra …` for tomorrow, `/svet -` for no outages, `/svet clear` to remove overrides) |
