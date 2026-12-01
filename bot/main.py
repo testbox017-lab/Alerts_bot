@@ -350,7 +350,7 @@ def summary_text(sub: Sub, now: datetime) -> str:
                 parts.append(T(lang, "sched_q", tag=tag, body=body))
     if sub.oblasts:
         rows = db.alert_rows((now - timedelta(days=1)).timestamp())
-        parts.append(digest.night_text(rows, sub.oblasts, sub.raion, now, lang))
+        parts.append(digest.day_text(rows, sub.oblasts, sub.raion, now, lang))
         if last_alerts is not None:
             mine = [a for a in last_alerts.values()
                     if alerts.matches(a, sub.oblast, sub.raion)]

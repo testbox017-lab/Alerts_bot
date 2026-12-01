@@ -49,7 +49,7 @@ def test_digest_and_power_ru():
     assert digest.fmt_duration(3900, "ru") == "1 ч 5 мин"
     assert [digest.count_word(n, "ru") for n in (1, 3, 5, 11)] == ["тревога", "тревоги", "тревог", "тревог"]
     now = datetime(2026, 11, 27, 7, tzinfo=TZ)
-    assert digest.night_text([], [CH], None, now, "ru") == "🌙 За ночь (с 22:00): тревог не было"
+    assert digest.day_text([], [CH], None, now, "ru") == "🕘 За сутки (с 07:00 вчера): тревог не было"
     assert power.fmt_day("2026-11-27", [], "ru") == "27.11: без отключений"
     assert power.fmt_health(None, "X", None, None, "ru") == "✅ График «X» снова обновляется."
 
