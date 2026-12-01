@@ -74,12 +74,17 @@ def test_stats_merge_overlaps_and_filter():
     assert "не враховано" in digest.stats_text(rows, [CH], None, at(6), 7, ts(1))
 
 
-def test_night_text():
+def test_day_text():
     rows = [(alert(CH, CH), at(23, day=26).timestamp(), at(23, 45, day=26).timestamp()),
-            (alert(CH, CH), at(20, day=26).timestamp(), at(21, day=26).timestamp())]  # до 22:00
-    assert digest.night_text(rows, [CH], None, at(7)) == \
-        "🌙 За ніч (з 22:00): 1 тривога, разом 45 хв"
-    assert digest.night_text([], [CH], None, at(7)) == "🌙 За ніч (з 22:00): тривог не було"
+            (alert(CH, CH), at(12, day=26).timestamp(), at(13, day=26).timestamp()),   # днём вчера — считается
+            (alert(CH, CH), at(5, day=26).timestamp(), at(6, day=26).timestamp()),     # раньше 24 ч — нет
+            (alert(CH, CH), at(6, 30, day=26).timestamp(), at(7, 30, day=26).timestamp()),  # обрезается: 30 мин
+            (alert(CH, CH), at(6, 30).timestamp(), None)]                              # идёт сейчас: 30 мин
+    assert digest.day_text(rows, [CH], None, at(7)) == \
+        "🕘 За добу (з 07:00 учора): 4 тривоги, разом 2 год 45 хв"
+    assert digest.day_text([], [CH], None, at(7)) == "🕘 За добу (з 07:00 учора): тривог не було"
+    two = digest.day_text(rows, [CH, KY], None, at(9))
+    assert two.startswith("🕘 За добу (з 09:00 учора): \n")
 
 
 def test_count_word():

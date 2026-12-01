@@ -127,11 +127,11 @@ def stats_text(rows: list[Row], oblasts: list[str], raion: str | None,
     return text
 
 
-def night_text(rows: list[Row], oblasts: list[str], raion: str | None, now: datetime,
-               lang: str | None = None) -> str:
-    """Тревоги за ночь: с 22:00 вчера до сейчас."""
-    start = datetime.combine(now.date() - timedelta(days=1), time(22), now.tzinfo)
+def day_text(rows: list[Row], oblasts: list[str], raion: str | None, now: datetime,
+             lang: str | None = None) -> str:
+    """Тревоги за последние сутки (24 ч до момента сводки); идущие сейчас считаются до now."""
+    start = now - timedelta(days=1)
     lines = stats_lines(rows, oblasts, raion, start.timestamp(), now.timestamp(), lang)
     if len(oblasts) == 1:
         lines = [ln.split(": ", 1)[1] for ln in lines]
-    return i18n.t(lang, "night") + ("\n" if len(lines) > 1 else "") + "\n".join(lines)
+    return i18n.t(lang, "day24", t=f"{start:%H:%M}") + ("\n" if len(lines) > 1 else "") + "\n".join(lines)

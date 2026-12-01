@@ -35,7 +35,7 @@ After `/start` a menu appears at the bottom of the screen: **💡 Power schedule
 | `/remind 30` | how many minutes in advance to warn before power goes off and comes back (`0` turns reminders off) |
 | `/stats` | alert statistics for your oblasts: today and the last 7 days (also the "📊 Статистика" button under "🚨 Alerts now") |
 | `/ping` | connection check: server uptime, Telegram API latency, every alert and schedule source (HTTP code, ms), whether broadcasts run and the next one, bot version; "🔄 Check again" button. Also ⚙️ → 📶 Connection. The active alert source is not queried again (last poll is reused); keyed ukrainealarm at most once per 5 minutes |
-| `/summary 7:00` | morning summary: today's power schedule, alerts overnight (since 22:00) and whether an alert is active now; `/summary off` turns it off |
+| `/summary 7:00` | morning summary: today's power schedule, alerts over the last 24 hours (ongoing ones counted up to now) and whether an alert is active now; `/summary off` turns it off |
 | `/quiet 23-7` | quiet hours: schedules, reminders and all-clears arrive silently, alerts always ring; `/quiet off` turns it off |
 | `/lang` | bot language: Ukrainian / Russian (admins only in groups) |
 | `/stop` | unsubscribe |
