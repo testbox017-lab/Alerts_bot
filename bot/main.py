@@ -752,10 +752,11 @@ async def send_map(chat_id: int, sub: Sub | None):
         cur = await current_alerts()
     except Exception as e:  # noqa: BLE001
         return await bot.send_message(chat_id, T(lang, "alerts_api_error", x=alerts.err_text(e)))
-    states = alertmap.oblast_states(cur.values())
+    pic = alertmap.analyze(cur.values())
+    states = pic.states
     mine = sub.oblasts if sub else []
     try:
-        png = await asyncio.to_thread(alertmap.render, states, mine, lang)
+        png = await asyncio.to_thread(alertmap.render, states, mine, lang, pic.areas, pic.loose)
     except Exception as e:  # noqa: BLE001
         log.exception("карта тревог")
         return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)))

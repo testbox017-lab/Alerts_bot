@@ -1,20 +1,26 @@
 """Карта тревог: картинка Украины, области закрашены по текущим тревогам.
 
 Рисуется на сервере из последнего снимка тревог (alerts_loop) — без новых
-запросов к API. Контуры областей — bot/geo/ukraine.json (Natural Earth,
-готовит tools/make_map_data.py). Нужен только Pillow.
+запросов к API. Контуры областей — bot/geo/ukraine.json (Natural Earth),
+громад с районами — bot/geo/hromadas.json.gz (KSE Loc Data Hub); оба файла
+готовит tools/make_map_data.py. Нужен только Pillow.
 
-🔴 красная — тревога на всю область, 🟡 жёлтая — только в части области
-(район или громада), серая — тревоги нет. Области чата обведены синим.
+🔴 красная область — тревога на всю область; 🟡 жёлтым закрашены районы и
+громады, где тревога только в части области; серая — тревоги нет. Если район
+или громаду не удалось найти на карте, область светло-жёлтая целиком.
+Области чата обведены синим.
 """
+import gzip
 import io
 import json
+from typing import NamedTuple
 from functools import lru_cache
 from pathlib import Path
 
-from . import alerts, i18n
+from . import alerts, i18n, places
 
 DATA = Path(__file__).resolve().parent / "geo" / "ukraine.json"
+HROMADAS = DATA.with_name("hromadas.json.gz")
 SS = 2            # рисуем в 2 раза крупнее и уменьшаем — сглаженные края
 PAD = 20          # поля, пикс.
 
@@ -22,6 +28,7 @@ BG = (255, 255, 255)
 NONE = (222, 226, 231)
 WHOLE = (229, 57, 53)
 PART = (247, 181, 0)
+PART_LIGHT = (252, 228, 160)   # тревога в части области, но место не нашли
 BORDER = (255, 255, 255)
 MINE = (25, 60, 140)
 TEXT = (45, 45, 45)
@@ -49,8 +56,95 @@ def geometry() -> dict:
     return json.loads(DATA.read_text(encoding="utf-8"))
 
 
+class Hromada(NamedTuple):
+    oblast: str
+    raion: str
+    name: str
+    polys: list
+
+
+@lru_cache(maxsize=1)
+def hromadas() -> list[Hromada]:
+    """Громады с районом и контурами (в пикселях карты, как в geometry())."""
+    try:
+        data = json.loads(gzip.decompress(HROMADAS.read_bytes()))
+    except OSError:
+        return []
+    k = data["scale"]
+    return [Hromada(h["o"], h["r"], h["n"], [[(x / k, y / k) for x, y in p] for p in h["p"]])
+            for h in data["hromadas"]]
+
+
+@lru_cache(maxsize=1)
+def _by_oblast() -> dict[str, list[int]]:
+    out: dict[str, list[int]] = {}
+    for i, h in enumerate(hromadas()):
+        out.setdefault(_key(h.oblast), []).append(i)
+    return out
+
+
 def _key(name: str | None) -> str:
     return alerts._norm(name).replace("’", "'").replace("ʼ", "'")
+
+
+def _stem(name: str | None) -> str:
+    return places.stem(name or "").lower()
+
+
+def find_area(a: dict) -> list[int]:
+    """Громады (индексы в hromadas()), которые покрывает тревога на район или громаду.
+    Пустой список — не нашли (или тревога на всю область)."""
+    if alerts.is_whole_oblast(a):
+        return []
+    hs = hromadas()
+    cands = _by_oblast().get(_key(a.get("location_oblast")), [])
+    title = a.get("location_title") or ""
+    st = _stem(title)
+    if not st or not cands:
+        return []
+    if a.get("location_type") == "raion" or title.lower().endswith(" район"):
+        return [i for i in cands if _stem(hs[i].raion) == st]
+    # громада: точное совпадение основы, иначе основа громады в названии
+    # («м. Харків та Харківська територіальна громада»), иначе название — начало
+    # основы («м. Чернігів» → «Чернігівська»)
+    for test in (lambda n: n == st,
+                 lambda n: places._has(n, title),
+                 lambda n: len(st) >= 4 and n.startswith(st)):
+        found = [i for i in cands if test(_stem(hs[i].name))]
+        if len(found) > 1 and a.get("location_raion"):
+            rs = _stem(a["location_raion"])
+            found = [i for i in found if _stem(hs[i].raion) == rs] or found
+        if len(found) == 1:
+            return found
+        if found:   # несколько одноимённых — не угадываем
+            return []
+    return []
+
+
+class Picture(NamedTuple):
+    states: dict[str, str]     # {область: "whole" | "part"}
+    areas: frozenset[int]      # громады под тревогой (части областей)
+    loose: frozenset[str]      # области с тревогой в части, место которой не нашли
+
+
+def analyze(items) -> Picture:
+    items = list(items)
+    states = oblast_states(items)
+    names = {_key(n): n for n in geometry()["oblasts"]}
+    areas: set[int] = set()
+    loose: set[str] = set()
+    for a in items:
+        if alerts.is_whole_oblast(a):
+            continue
+        ob = names.get(_key(a.get("location_oblast")))
+        if not ob or states.get(ob) == "whole":
+            continue
+        found = find_area(a)
+        if found:
+            areas.update(found)
+        else:
+            loose.add(ob)
+    return Picture(states, frozenset(areas), frozenset(loose))
 
 
 def oblast_states(items) -> dict[str, str]:
@@ -97,8 +191,10 @@ def _short(name: str, lang: str | None) -> str:
     return i18n.oblast_btn(name, lang)
 
 
-def render(states: dict[str, str], mine=(), lang: str | None = None) -> bytes:
-    """PNG карты. states — из oblast_states(), mine — области чата (обводка)."""
+def render(states: dict[str, str], mine=(), lang: str | None = None,
+           areas=frozenset(), loose=None) -> bytes:
+    """PNG карты. states, areas, loose — из analyze() (без areas/loose области
+    с тревогой в части закрашиваются целиком), mine — области чата (обводка)."""
     from PIL import Image, ImageDraw
 
     g = geometry()
@@ -109,13 +205,30 @@ def render(states: dict[str, str], mine=(), lang: str | None = None) -> bytes:
     def px(poly):
         return [((x + PAD) * SS, (y + PAD) * SS) for x, y in poly]
 
-    colors = {"whole": WHOLE, "part": PART}
+    def color(name):
+        st = states.get(name)
+        if st == "whole":
+            return WHOLE
+        if st == "part":
+            if loose is None:
+                return PART
+            return PART_LIGHT if name in loose else NONE
+        return NONE
+
     # Київ рисуем поверх области; Севастополь — поверх Криму
     order = sorted(g["oblasts"], key=lambda n: n.startswith("м. "))
     for name in order:
         for poly in g["oblasts"][name]:
-            d.polygon(px(poly), fill=colors.get(states.get(name), NONE),
-                      outline=BORDER, width=2 * SS)
+            d.polygon(px(poly), fill=color(name))
+    hs = hromadas()
+    for i in areas:
+        for poly in hs[i].polys:
+            d.polygon(px(poly), fill=PART, outline=PART, width=SS)
+    # границы областей — поверх громад
+    for name in order:
+        for poly in g["oblasts"][name]:
+            pts = px(poly)
+            d.line(pts + pts[:1], fill=BORDER, width=2 * SS, joint="curve")
     mine_keys = {_key(o) for o in mine}
     for name in order:
         if _key(name) in mine_keys:

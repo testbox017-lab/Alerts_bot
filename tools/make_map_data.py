@@ -1,24 +1,35 @@
 """Готовит контуры областей для карты тревог (bot/geo/ukraine.json).
 
-Источник — Natural Earth, admin-1 10m (public domain):
+Области — Natural Earth, admin-1 10m (public domain):
 https://github.com/nvkelso/natural-earth-vector (geojson/ne_10m_admin_1_states_provinces.geojson).
 Крым и Севастополь берутся по коду ISO (UA-43, UA-40) — как часть Украины.
+Громады (1469, с районами 2020 г.) — KSE Loc Data Hub (MIT):
+https://github.com/kse-ua/KSE-Loc-Data-Hub (data/derived/shapefiles/admin/terhromad_fin.geojson).
+Громады Крыма не берём: тревога там всегда на весь полуостров.
 
 Координаты переводятся в пиксели (равнопромежуточная проекция, сжатие по
 долготе cos 48.5°), упрощаются (Дуглас — Пекер) и округляются до целых —
 файл получается маленьким, а боту при рисовании не нужны ни numpy, ни shapely.
 
-    python -m tools.make_map_data путь/к/ne_10m_admin_1_states_provinces.geojson
+    python -m tools.make_map_data ne_10m_admin_1_states_provinces.geojson terhromad_fin.geojson
 """
+import gzip
 import json
 import math
 import sys
 from pathlib import Path
 
 OUT = Path(__file__).resolve().parent.parent / "bot" / "geo" / "ukraine.json"
+H_OUT = OUT.with_name("hromadas.json.gz")
+H_SCALE = 2           # координаты громад — целые в полупикселях
 WIDTH = 1000          # ширина карты в пикселях (без полей)
 TOLERANCE = 1.2       # допуск упрощения, пикс.
 MIN_AREA = 40         # мелкие острова (пикс.²) выбрасываем
+H_TOLERANCE = 0.7     # допуск для громад
+H_MIN_AREA = 2
+
+# латинские буквы-двойники в названиях громад источника («Зіньківськa» с латинской a)
+LATIN = str.maketrans("aceiopxyABCEHIKMOPTX", "асеіорхуАВСЕНІКМОРТХ")
 
 ISO = {
     "UA-05": "Вінницька область", "UA-07": "Волинська область",
@@ -67,7 +78,46 @@ def _area(pts):
     return abs(sum(x1 * y2 - x2 * y1 for (x1, y1), (x2, y2) in zip(pts, pts[1:] + pts[:1]))) / 2
 
 
-def main(src: str):
+# переименования 2024 г. (в источнике — старые названия), как в alerts.in.ua/ukrainealarm
+RENAMES = {
+    "Володимир-Волинський район": "Володимирський район", "Володимир-Волинська": "Володимирська",
+    "Новомосковський район": "Самарівський район", "Новомосковська": "Самарівська",
+    "Новоград-Волинський район": "Звягельський район", "Новоград-Волинська": "Звягельська",
+    "Сєвєродонецький район": "Сіверськодонецький район", "Сєвєродонецька": "Сіверськодонецька",
+    "Червоноградський район": "Шептицький район", "Червоноградська": "Шептицька",
+    "Красноградський район": "Берестинський район", "Красноградська": "Берестинська",
+}
+
+
+def _fix(name: str | None) -> str:
+    name = " ".join((name or "").translate(LATIN).split())
+    return RENAMES.get(name, name)
+
+
+def hromadas(src: str, project) -> list:
+    """[{"o": область, "r": район, "n": громада, "p": [контуры]}] в пикселях карты."""
+    out = []
+    for f in json.load(open(src, encoding="utf-8"))["features"]:
+        p = f["properties"]
+        ob = _fix(p.get("ADMIN_1"))
+        if not ob or ob == "Автономна Республіка Крим" or not f.get("geometry"):
+            continue
+        g = f["geometry"]
+        polys = g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]]
+        res = []
+        for poly in polys:
+            pts = [project(x, y) for x, y in poly[0]]
+            if _area(pts) < H_MIN_AREA and res:
+                continue
+            pts = [[round(x * H_SCALE), round(y * H_SCALE)] for x, y in _dp(pts, H_TOLERANCE)]
+            if len(pts) >= 3:
+                res.append(pts)
+        if res:
+            out.append({"o": ob, "r": _fix(p.get("ADMIN_2")), "n": _fix(p.get("ADMIN_3")), "p": res})
+    return out
+
+
+def main(src: str, hsrc: str | None = None):
     feats = [f for f in json.load(open(src, encoding="utf-8"))["features"]
              if f["properties"].get("iso_3166_2") in ISO]
     assert len(feats) == len(ISO), f"нашлось {len(feats)} областей из {len(ISO)}"
@@ -94,11 +144,18 @@ def main(src: str):
         out[name] = polys
     height = round((y1 - min(ys)) * scale)
     data = {"width": WIDTH, "height": height,
-            "source": "Natural Earth admin-1 10m (public domain)", "oblasts": out}
+            "source": "Natural Earth admin-1 10m (public domain); KSE Loc Data Hub (MIT)",
+            "oblasts": out}
+    if hsrc:
+        hs = hromadas(hsrc, lambda x, y: ((x * K - x0) * scale, (y1 - y) * scale))
+        raw = json.dumps({"scale": H_SCALE, "hromadas": hs}, ensure_ascii=False, separators=(",", ":"))
+        H_OUT.write_bytes(gzip.compress(raw.encode("utf-8"), 9, mtime=0))
+        print(f"{H_OUT}: {len(hs)} громад, {sum(len(p) for h in hs for p in h['p'])} точек, "
+              f"{H_OUT.stat().st_size // 1024} КБ")
     OUT.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     n = sum(len(p) for ps in out.values() for p in ps)
     print(f"{OUT}: {len(out)} областей, {n} точек, {OUT.stat().st_size // 1024} КБ, {WIDTH}x{height}")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(*sys.argv[1:3])

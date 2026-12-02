@@ -48,3 +48,44 @@ def test_caption():
     ru = alertmap.caption({}, [], "ru", "08:00")
     assert "Тревог нет нигде" in ru and "синим" not in ru
     assert "Крым" in alertmap.caption({"Автономна Республіка Крим": "whole"}, [], "ru")
+
+
+def H(title, oblast, typ, raion=None):
+    return {"location_title": title, "location_oblast": oblast, "location_type": typ,
+            "location_raion": raion, "alert_type": "air_raid"}
+
+
+def test_hromadas_loaded():
+    hs = alertmap.hromadas()
+    assert len(hs) > 1400
+    raions = {(h.oblast, h.raion) for h in hs}
+    assert ("Чернігівська область", "Ніжинський район") in raions
+    assert len(raions) > 120
+
+
+def test_find_area_raion_and_hromada():
+    hs = alertmap.hromadas()
+    r = alertmap.find_area(H("Ніжинський район", "Чернігівська область", "raion"))
+    assert len(r) > 5 and all(hs[i].raion == "Ніжинський район" for i in r)
+    b = alertmap.find_area(H("Бахмацька територіальна громада", "Чернігівська область",
+                             "hromada", "Ніжинський район"))
+    assert len(b) == 1 and hs[b[0]].name.startswith("Бахмацьк")
+    z = alertmap.find_area(H("м. Запоріжжя та Запорізька територіальна громада",
+                             "Запорізька область", "city"))
+    assert len(z) == 1 and hs[z[0]].name.startswith("Запорізьк")
+    assert alertmap.find_area(H("Чернігівська область", "Чернігівська область", "oblast")) == []
+    assert alertmap.find_area(H("Вигадана громада", "Львівська область", "hromada")) == []
+
+
+def test_analyze():
+    p = alertmap.analyze([H("Ніжинський район", "Чернігівська область", "raion"),
+                          H("Вигадана громада", "Львівська область", "hromada"),
+                          H("Бучанський район", "Київська область", "raion"),
+                          H("Київська область", "Київська область", "oblast")])
+    assert p.states == {"Чернігівська область": "part", "Львівська область": "part",
+                        "Київська область": "whole"}
+    assert p.loose == {"Львівська область"}
+    hs = alertmap.hromadas()
+    assert p.areas and all(hs[i].oblast == "Чернігівська область" for i in p.areas)
+    png = alertmap.render(p.states, [], "uk", p.areas, p.loose)
+    assert png[:4] == b"\x89PNG"

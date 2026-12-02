@@ -28,7 +28,7 @@ After `/start` a menu appears at the bottom of the screen: **💡 Power schedule
 | `/start` | choose oblasts and queues |
 | `/settings` | current settings with "change" buttons |
 | `/status` | active alerts right now |
-| `/map` | alert map of all of Ukraine: 🔴 alert in the whole oblast, 🟡 only in part of it (a raion or hromada), the chat's oblasts outlined in blue; the caption lists oblasts under alert. Also the "🗺 Карта" button under "🚨 Alerts now". Drawn from the last poll, no extra API requests |
+| `/map` | alert map of all of Ukraine: 🔴 alert in the whole oblast, 🟡 the raions and hromadas under alert themselves (if a place can't be found, the whole oblast is pale yellow), the chat's oblasts outlined in blue; the caption lists oblasts under alert. Also the "🗺 Карта" button under "🚨 Alerts now". Drawn from the last poll, no extra API requests |
 | `/raion` | pick raions and hromadas with buttons (⚙️ → 📍 Області й райони: the chat's oblasts → ✏️ change oblasts or tap an oblast): oblast → raion → "whole raion" or single hromadas marked ✅; a pick applies only to its own oblast |
 | `/raion Ніжинський, Бахмацька` | the same as text: whole-oblast alerts plus these raions/hromadas in all the chat's oblasts; `/raion clear` for the whole oblast |
 | `/svet` | schedule for today and tomorrow (the "📋 All queues" button shows every queue of the provider; with several oblasts there is one button per oblast) |
