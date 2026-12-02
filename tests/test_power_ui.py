@@ -40,7 +40,7 @@ def setup(monkeypatch):
     monkeypatch.setattr(main, "db", DB(":memory:"), raising=False)
     main.source_cache.clear()
 
-    async def fake_refresh(src):
+    async def fake_refresh(src, store=True):
         main.source_cache[src] = ({"1.1": {}, "1.2": {}, "2.1": {}}, "")
         return {}
     monkeypatch.setattr(main, "refresh_source", fake_refresh)

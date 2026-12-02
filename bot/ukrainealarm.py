@@ -113,15 +113,19 @@ async def ping(session: aiohttp.ClientSession, token: str = ""):
 
 
 async def fetch_active(session: aiohttp.ClientSession, token: str) -> dict[str, dict]:
-    global _regions, _regions_at
+    global _regions_at
     base = OFFICIAL_URL if token else MIRROR_URL
     headers = {"Authorization": token} if token else {}
     timeout = aiohttp.ClientTimeout(total=15)
-    if not _regions or time.monotonic() - _regions_at > REGIONS_TTL:
-        async with session.get(f"{base}/regions", headers=headers, timeout=timeout) as r:
-            r.raise_for_status()
-            _regions = parse_regions(await r.json(content_type=None))
-            _regions_at = time.monotonic()
+    # справочник — сначала с зеркала: раньше раз в сутки (и при переключении на
+    # ukrainealarm) /regions и /alerts шли с ключом подряд, и второй запрос получал 429
+    try:
+        regions = await fetch_regions(session, token)
+    except Exception:
+        if not _regions:
+            raise
+        regions = _regions   # справочник не обновился — работаем со вчерашним,
+        _regions_at = time.monotonic() - REGIONS_TTL + 3600   # снова попробуем через час
     async with session.get(f"{base}/alerts", headers=headers, timeout=timeout) as r:
         r.raise_for_status()
-        return convert(await r.json(content_type=None), _regions)
+        return convert(await r.json(content_type=None), regions)

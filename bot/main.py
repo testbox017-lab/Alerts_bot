@@ -72,7 +72,10 @@ async def reply(m: Message, text: str, reply_markup=None, **kw):
     """Ответ в чат. Без своей inline-клавиатуры прикладываем главное меню,
     чтобы нижние кнопки не пропадали (Telegram иногда их теряет: другое устройство,
     очистка истории, старое сообщение с меню удалено)."""
-    return await m.answer(text, reply_markup=reply_markup or menu(lang_of(m.chat.id)), **kw)
+    *head, last = sender.split_text(text)
+    for part in head:   # слишком длинный ответ — частями, кнопки под последней
+        await m.answer(part, **kw)
+    return await m.answer(last, reply_markup=reply_markup or menu(lang_of(m.chat.id)), **kw)
 
 
 limiter = sender.RateLimiter(config.SEND_RATE)
@@ -95,6 +98,15 @@ async def send(chat_id: int, text: str):
     sub = db.get(chat_id)
     silent = silent_now(sub, text)
     kb_menu = menu(sub.lang if sub else None)
+    for part in sender.split_text(text):
+        chat_id = await _send_part(chat_id, part, silent, kb_menu)
+        if chat_id is None:
+            return
+
+
+async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | None:
+    """Одно сообщение с повторами. -> chat_id (мог смениться) или None, если чат
+    недоступен и остальные части слать не надо."""
     for attempt in range(config.SEND_ATTEMPTS):
         await limiter.wait()
         try:
@@ -102,7 +114,7 @@ async def send(chat_id: int, text: str):
                                    disable_notification=silent, reply_markup=kb_menu)
             log.info("sent to %s: %s", chat_id, text[:80])
             limiter.success()
-            return
+            return chat_id
         except TelegramRetryAfter as e:
             limiter.pause(e.retry_after + 1)
         except TelegramMigrateToChat as e:
@@ -117,12 +129,13 @@ async def send(chat_id: int, text: str):
         except TelegramForbiddenError:
             log.info("chat %s blocked/kicked the bot, removing", chat_id)
             db.delete(chat_id)
-            return
+            return None
         except Exception as e:  # noqa: BLE001
             log.warning("send to %s failed: %s", chat_id, e)
-            return
+            return None
     log.warning("send to %s dropped after %s attempts: %s",
                 chat_id, config.SEND_ATTEMPTS, text[:80])
+    return chat_id
 
 
 async def send_many(items: list[tuple[int, str]]):
@@ -450,8 +463,9 @@ def schedule_text(sub: Sub) -> str:
 
 
 # ---------- источники графиков ----------
-async def refresh_source(src: str) -> dict[str, list[str]]:
-    """Загружает источник, сохраняет в БД. Возвращает {queue: [изменённые дни]}."""
+async def refresh_source(src: str, store: bool = True) -> dict[str, list[str]]:
+    """Загружает источник, сохраняет в БД. Возвращает {queue: [изменённые дни]}.
+    store=False — только обновить список очередей (source_cache), базу не трогать."""
     t0 = time.perf_counter()
     try:
         data, upd, updated_at = await power.fetch_source(http, POWER_SOURCES[src][1])
@@ -462,6 +476,8 @@ async def refresh_source(src: str) -> dict[str, list[str]]:
     source_cache[src] = (data, upd)
     power_ok_at[src] = datetime.now(TZ)
     power_updated_at[src] = updated_at
+    if not store:
+        return {}
     first = not db.sched_has(src)
     t = today()
     changed: dict[str, list[str]] = {}
@@ -578,10 +594,22 @@ async def current_alerts() -> dict[str, dict]:
     return await fetch_alerts()
 
 
+# если бот лежал не дольше этого (деплой, перезапуск), после запуска сверяемся
+# со снимком тревог до перезапуска: тревоги, начавшиеся и закончившиеся за время
+# простоя, всё равно приходят. После долгого простоя старые «відбої» не шлём.
+RESUME_SECONDS = 600
+
+
 async def alerts_loop():
     global last_alerts, last_alerts_at
     known: dict[str, dict] | None = None
     seen = db.setting("alerts_seen")   # последний опрос до перезапуска — для журнала тревог
+    try:
+        if seen and time.time() - float(seen) <= RESUME_SECONDS:
+            known = db.open_alerts()
+    except Exception as e:  # noqa: BLE001
+        log.warning("alert log resume: %s", e)
+    first = True
     while True:
         beats["alerts"] = time.monotonic()
         try:
@@ -589,7 +617,8 @@ async def alerts_loop():
             last_alerts, last_alerts_at = current, time.monotonic()
             try:
                 db.alerts_sync(current, time.time(),
-                               gone_at=float(seen) if known is None and seen else None)
+                               gone_at=float(seen) if first and seen else None)
+                first = False
             except Exception as e:  # noqa: BLE001
                 log.warning("alert log: %s", e)
             if known is not None:
@@ -620,7 +649,11 @@ async def alerts_loop():
 
 # ---------- команды ----------
 async def guard(m: Message) -> bool:
-    if await is_admin(m.chat.id, m.chat.type, m.from_user.id):
+    # анонимный админ группы пишет от имени самой группы (from_user — служебный
+    # GroupAnonymousBot, не админ), раньше такие админы не могли ничего настроить
+    if m.sender_chat is not None and m.sender_chat.id == m.chat.id:
+        return True
+    if m.from_user and await is_admin(m.chat.id, m.chat.type, m.from_user.id):
         return True
     await reply(m, T(lang_of(m.chat.id), "admins_only"))
     return False
@@ -903,8 +936,9 @@ async def cmd_remind(m: Message, command: CommandObject):
         return
     try:
         n = int((command.args or "").strip())
-        assert 0 <= n <= 180
-    except (ValueError, AssertionError):
+    except ValueError:
+        n = -1
+    if not 0 <= n <= 180:   # не assert: под python -O проверка исчезла бы
         return await reply(m, T(sub.lang, "remind_bad"))
     db.update(m.chat.id, remind=n)
     await reply(m, T(sub.lang, "remind_set", n=n) if n else T(sub.lang, "d_remind_off"))
@@ -935,6 +969,8 @@ async def cmd_svet(m: Message, command: CommandObject):
     if args[0].lower() in ("zavtra", "завтра"):
         day += timedelta(days=1)
         args = args[1:]
+        if not args:   # «/svet завтра» без интервалов раньше ставил «завтра без відключень»
+            return await reply(m, schedule_text(sub), reply_markup=svet_kb(sub))
     if args == ["-"]:
         intervals = []
     else:
@@ -1000,8 +1036,12 @@ async def cb_all_queues(c: CallbackQuery):
     await c.answer()
 
 
-async def show_settings(c: CallbackQuery) -> Sub:
+async def show_settings(c: CallbackQuery) -> Sub | None:
+    """Экран настроек. None — чат отписался (/stop), а кнопка осталась в старом сообщении."""
     sub = db.get(c.message.chat.id)
+    if not sub:
+        await c.answer(T(None, "need_start"), show_alert=True)
+        return None
     await c.message.edit_text(describe(sub), reply_markup=settings_kb(is_owner(c.from_user.id), sub.lang))
     return sub
 
@@ -1013,7 +1053,8 @@ async def cb_remind(c: CallbackQuery):
     n = int(c.data[3:])
     db.update(c.message.chat.id, remind=n)
     sub = await show_settings(c)
-    await c.answer(T(sub.lang, "remind_none") if n == 0 else T(sub.lang, "remind_cb", n=n))
+    if sub:
+        await c.answer(T(sub.lang, "remind_none") if n == 0 else T(sub.lang, "remind_cb", n=n))
 
 
 @dp.callback_query(F.data.startswith("sm:") | F.data.startswith("qt:"))
@@ -1030,8 +1071,8 @@ async def cb_summary_quiet(c: CallbackQuery):
     else:
         db.update(c.message.chat.id, quiet=value)
         note = T(lang, "quiet_cb", x=quiet_label(value)) if value else T(lang, "quiet_cb_off")
-    await show_settings(c)
-    await c.answer(note)
+    if await show_settings(c):
+        await c.answer(note)
 
 
 # ---------- выбор районов и громад кнопками ----------
@@ -1152,8 +1193,9 @@ async def cb_raion(c: CallbackQuery):
     lang, act = sub.lang, parts[0]
     note = None
     if act == "back":
-        await show_settings(c)
-        return await c.answer()
+        if await show_settings(c):
+            await c.answer()
+        return
     if act == "clear":
         db.update(chat_id, raion=None)
         sub = db.get(chat_id)
@@ -1248,7 +1290,10 @@ async def source_queues(src: str, refresh: bool = True) -> list[str]:
     """Очереди поставщика (загружаем источник, если ещё не загружен или refresh)."""
     if refresh or src not in source_cache:
         try:
-            await refresh_source(src)
+            # Если график источника уже есть в базе, кнопки только обновляют список
+            # очередей. Раньше они записывали новый график в базу, и power_loop потом
+            # не видел изменений — уведомление «графік оновлено» не приходило никому.
+            await refresh_source(src, store=not db.sched_has(src))
         except Exception as e:  # noqa: BLE001
             log.warning("source %s: %s", src, e)
     return sorted(source_cache.get(src, ({}, ""))[0], key=power.queue_sort_key)
@@ -1552,6 +1597,7 @@ async def main():
     if not config.BOT_TOKEN:
         raise SystemExit("Задай BOT_TOKEN в .env")
     db = DB()
+    db.rekey_open_alerts(alerts.alert_key)   # ключ тревоги теперь с областью
     saved = db.setting("alerts_first")   # выбор из бота важнее ALERTS_SOURCE в .env
     if saved in config.SOURCES:
         alerts.set_first(saved)

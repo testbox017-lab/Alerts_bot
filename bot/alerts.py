@@ -144,9 +144,15 @@ async def fetch_alertsinua(session: aiohttp.ClientSession, timeout: float = 15) 
 
 
 def alert_key(a: dict) -> str:
-    """Ключ тревоги, одинаковый для всех источников: название локации + тип."""
-    title = _norm(a.get("location_title")).replace("’", "'").replace("ʼ", "'")
-    return f'{title}|{a.get("alert_type")}'
+    """Ключ тревоги, одинаковый для всех источников: область + название локации + тип.
+    Область нужна: громады с одинаковым названием есть в разных областях
+    («Іванівська територіальна громада» — в Одеській і Херсонській), и без неё
+    одновременные тревоги в них склеивались в одну — одна область тревогу не получала."""
+    def n(s):
+        return _norm(s).replace("’", "'").replace("ʼ", "'")
+    title = n(a.get("location_title"))
+    oblast = n(a.get("location_oblast")) or title
+    return f'{oblast}|{title}|{a.get("alert_type")}'
 
 
 def _norm(s: str | None) -> str:
