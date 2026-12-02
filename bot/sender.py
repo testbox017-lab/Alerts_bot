@@ -18,6 +18,33 @@ from collections.abc import Awaitable, Callable, Iterable
 
 log = logging.getLogger("bot.sender")
 
+TG_LIMIT = 4096   # максимум символов в одном сообщении Telegram
+
+
+def split_text(text: str, limit: int = TG_LIMIT) -> list[str]:
+    """Длинный текст -> части не длиннее limit, по границам строк.
+    Во время массовой атаки список «Тривоги зараз» по 5 областям с громадами
+    бывает длиннее лимита — Telegram такое сообщение не принимает вовсе."""
+    if len(text) <= limit:
+        return [text]
+    parts: list[str] = []
+    cur = ""
+    for line in text.split("\n"):
+        while len(line) > limit:            # одна строка длиннее лимита — режем
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+        if cur and len(cur) + 1 + len(line) > limit:
+            parts.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        parts.append(cur)
+    return [p for p in parts if p.strip()] or [text[:limit]]
+
 
 class RateLimiter:
     """Не чаще rate раз в секунду, ровным шагом.

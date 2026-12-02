@@ -265,6 +265,21 @@ class DB:
         self.c.execute("INSERT OR REPLACE INTO settings VALUES('alerts_seen', ?)", (str(ts),))
         self.c.commit()
 
+    def open_alerts(self) -> dict[str, dict]:
+        """Тревоги, открытые в журнале (снимок последнего опроса перед перезапуском)."""
+        return {k: json.loads(d) for k, d in self.c.execute(
+            "SELECT key,data FROM alert_log WHERE end_ts IS NULL")}
+
+    def rekey_open_alerts(self, key_fn):
+        """Пересчитать ключи открытых тревог (формат ключа поменялся), чтобы после
+        обновления они не закрылись и не открылись заново."""
+        for rid, k, d in self.c.execute(
+                "SELECT id,key,data FROM alert_log WHERE end_ts IS NULL").fetchall():
+            new = key_fn(json.loads(d))
+            if new != k:
+                self.c.execute("UPDATE alert_log SET key=? WHERE id=?", (new, rid))
+        self.c.commit()
+
     def alert_rows(self, since: float) -> list[tuple[dict, float, float | None]]:
         return [(json.loads(d), s, e) for d, s, e in self.c.execute(
             "SELECT data,start_ts,end_ts FROM alert_log WHERE end_ts IS NULL OR end_ts>?", (since,))]
