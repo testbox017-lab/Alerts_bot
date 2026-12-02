@@ -14,9 +14,9 @@ from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError, Tele
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
-                           ReplyKeyboardMarkup, FSInputFile)
+                           ReplyKeyboardMarkup, FSInputFile, BufferedInputFile)
 
-from . import alerts, backup, config, digest, health, i18n, places, power, sender, ukrainealarm
+from . import alertmap, alerts, backup, config, digest, health, i18n, places, power, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub, power_fields
 from .regions import OBLASTS, POWER_SOURCES, sources_for_oblast
@@ -742,7 +742,37 @@ async def cmd_status(m: Message):
     mine = [a for a in cur.values() if alerts.matches(a, sub.oblast, sub.raion)]
     text = alerts.fmt_list(mine, sub.oblasts, lang) if mine else T(lang, "no_alerts")
     await reply(m, text + "\n\n" + T(lang, "source_line", source=alerts.source_name(None, lang)),
-                reply_markup=kb([[(T(lang, "stats_btn"), "st:1")]]))
+                reply_markup=kb([[(T(lang, "map_btn"), "map"), (T(lang, "stats_btn"), "st:1")]]))
+
+
+async def send_map(chat_id: int, sub: Sub | None):
+    """Карта тревог по всей Украине из последнего снимка (без лишних запросов к API)."""
+    lang = sub.lang if sub else None
+    try:
+        cur = await current_alerts()
+    except Exception as e:  # noqa: BLE001
+        return await bot.send_message(chat_id, T(lang, "alerts_api_error", x=alerts.err_text(e)))
+    states = alertmap.oblast_states(cur.values())
+    mine = sub.oblasts if sub else []
+    try:
+        png = await asyncio.to_thread(alertmap.render, states, mine, lang)
+    except Exception as e:  # noqa: BLE001
+        log.exception("карта тревог")
+        return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)))
+    text = alertmap.caption(states, mine, lang, datetime.now(TZ).strftime("%H:%M"))
+    text += "\n" + T(lang, "source_line", source=alerts.source_name(None, lang))
+    await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_map.png"), caption=text[:1024])
+
+
+@dp.message(Command("map"))
+async def cmd_map(m: Message):
+    await send_map(m.chat.id, db.get(m.chat.id))
+
+
+@dp.callback_query(F.data == "map")
+async def cb_map(c: CallbackQuery):
+    await c.answer()
+    await send_map(c.message.chat.id, db.get(c.message.chat.id))
 
 
 @dp.message(Command("stats"))
@@ -1581,7 +1611,7 @@ async def supervise(loop_fn):
             await asyncio.sleep(30)
 
 
-COMMANDS = ("start", "status", "svet", "stats", "settings", "lang", "ping", "help")
+COMMANDS = ("start", "status", "map", "svet", "stats", "settings", "lang", "ping", "help")
 
 
 async def set_commands():
