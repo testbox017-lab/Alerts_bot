@@ -755,13 +755,14 @@ async def send_map(chat_id: int, sub: Sub | None):
     pic = alertmap.analyze(cur.values())
     states = pic.states
     mine = sub.oblasts if sub else []
+    now = datetime.now(TZ)
     try:
-        png = await asyncio.to_thread(alertmap.render, states, mine, lang,
-                                      pic.areas, pic.loose, pic.approx)
+        png = await asyncio.to_thread(alertmap.render, states, mine, lang, pic.areas, pic.loose,
+                                      pic.approx, now.strftime("%d.%m.%Y %H:%M"))
     except Exception as e:  # noqa: BLE001
         log.exception("карта тревог")
         return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)))
-    text = alertmap.caption(states, mine, lang, datetime.now(TZ).strftime("%H:%M"))
+    text = alertmap.caption(states, mine, lang, now.strftime("%H:%M"))
     text += "\n" + T(lang, "source_line", source=alerts.source_name(None, lang))
     await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_map.png"), caption=text[:1024])
 

@@ -41,6 +41,9 @@ TEXT_ON_RED = (255, 255, 255)
 FONTS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
          "/usr/share/fonts/TTF/DejaVuSans.ttf",
          "C:/Windows/Fonts/arial.ttf")
+BOLD = ("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf")
 
 # где ставить подпись, если центр контура неудачный (доли ширины/высоты карты)
 LABEL_AT = {
@@ -247,9 +250,9 @@ def oblast_states(items) -> dict[str, str]:
     return out
 
 
-def _font(size: int):
+def _font(size: int, paths=FONTS):
     from PIL import ImageFont
-    for path in FONTS:
+    for path in paths:
         try:
             return ImageFont.truetype(path, size)
         except OSError:
@@ -276,10 +279,10 @@ def _short(name: str, lang: str | None) -> str:
 
 
 def render(states: dict[str, str], mine=(), lang: str | None = None,
-           areas=frozenset(), loose=None, approx=frozenset()) -> bytes:
+           areas=frozenset(), loose=None, approx=frozenset(), when: str = "") -> bytes:
     """PNG карты с легендой. states, areas, loose, approx — из analyze() (без
     areas/loose области с тревогой в части закрашиваются целиком), mine — области
-    чата (обводка)."""
+    чата (обводка), when — дата и время снимка («03.12.2026 09:08»), в левом верхнем углу."""
     from PIL import Image, ImageDraw
 
     g = geometry()
@@ -336,6 +339,9 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
             fill = TEXT_ON_RED if states.get(name) == "whole" else TEXT
             d.text((x, y), _short(name, lang), font=font, fill=fill, anchor="mm")
         _legend(d, h * SS, lang, bool(mine), bool(approx or loose))
+    bold = _font(15 * SS, BOLD + FONTS)
+    if when and bold:
+        d.text((PAD * SS, PAD * SS), when, font=bold, fill=TEXT, anchor="lt")
 
     img = img.resize((w, h), Image.LANCZOS)
     buf = io.BytesIO()

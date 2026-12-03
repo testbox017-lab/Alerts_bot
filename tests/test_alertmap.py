@@ -132,3 +132,9 @@ def test_unknown_hromada_falls_back_to_raion():
     assert p.loose == {"Львівська область"} and p.approx and not p.areas
     png = alertmap.render(p.states, ["Харківська область"], "ru", p.areas, p.loose, p.approx)
     assert png[:4] == b"\x89PNG"
+
+
+def test_render_with_time():
+    a = alertmap.render({}, [], "uk", when="03.12.2026 09:08")
+    b = alertmap.render({}, [], "uk")
+    assert a[:4] == b"\x89PNG" and a != b
