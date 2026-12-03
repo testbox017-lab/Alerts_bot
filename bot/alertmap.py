@@ -6,13 +6,15 @@
 готовит tools/make_map_data.py. Нужен только Pillow.
 
 🔴 красная область — тревога на всю область; 🟡 жёлтым закрашены районы и
-громады, где тревога только в части области; серая — тревоги нет. Если район
-или громаду не удалось найти на карте, область светло-жёлтая целиком.
-Области чата обведены синим.
+громады, где тревога только в части области; серая — тревоги нет. Если громаду
+не удалось найти точно, светло-жёлтым закрашен весь её район, а если неизвестен
+и район — вся область. Области чата обведены синим. Легенда — на самой картинке.
 """
 import gzip
 import io
 import json
+import logging
+from difflib import SequenceMatcher
 from typing import NamedTuple
 from functools import lru_cache
 from pathlib import Path
@@ -20,6 +22,7 @@ from pathlib import Path
 from . import alerts, i18n, places
 
 DATA = Path(__file__).resolve().parent / "geo" / "ukraine.json"
+log = logging.getLogger("bot")
 HROMADAS = DATA.with_name("hromadas.json.gz")
 SS = 2            # рисуем в 2 раза крупнее и уменьшаем — сглаженные края
 PAD = 20          # поля, пикс.
@@ -61,6 +64,7 @@ class Hromada(NamedTuple):
     raion: str
     name: str
     polys: list
+    city: bool = False    # «міська» громада (центр — город)
 
 
 @lru_cache(maxsize=1)
@@ -71,7 +75,8 @@ def hromadas() -> list[Hromada]:
     except OSError:
         return []
     k = data["scale"]
-    return [Hromada(h["o"], h["r"], h["n"], [[(x / k, y / k) for x, y in p] for p in h["p"]])
+    return [Hromada(h["o"], h["r"], h["n"], [[(x / k, y / k) for x, y in p] for p in h["p"]],
+                    bool(h.get("c")))
             for h in data["hromadas"]]
 
 
@@ -87,44 +92,118 @@ def _key(name: str | None) -> str:
     return alerts._norm(name).replace("’", "'").replace("ʼ", "'")
 
 
+# Переименования 2024 г.: источники тревог ещё пишут старые названия, на карте —
+# новые (tools/make_map_data.py, RENAMES). Основы: старая → новая.
+RENAMED = (("володимир-волинськ", "володимирськ"), ("новоград-волинськ", "звягельськ"),
+           ("новомосковськ", "самарівськ"), ("сєвєродонецьк", "сіверськодонецьк"),
+           ("червоноградськ", "шептицьк"), ("красноградськ", "берестинськ"))
+FUZZY = 0.85      # похожесть основ для опечаток («Карапачівська» ↔ «Карапчівська»)
+
+
+def _text(name: str | None) -> str:
+    """Название для сравнения: нижний регистр, один апостроф, новые названия, без дефисов
+    («Русько-Полянська» ↔ «Руськополянська»)."""
+    t = places._apos(name or "")
+    for old, new in RENAMED:
+        t = t.replace(old, new)
+    return t.replace("-", "")
+
+
 def _stem(name: str | None) -> str:
-    return places.stem(name or "").lower()
+    return places.stem(_text(name))
 
 
-def find_area(a: dict) -> list[int]:
-    """Громады (индексы в hromadas()), которые покрывает тревога на район или громаду.
-    Пустой список — не нашли (или тревога на всю область)."""
+@lru_cache(maxsize=1)
+def _names() -> list[tuple[str, ...]]:
+    """Основы названий громад; «Війтівецька (Жданівська)» — обе."""
+    out = []
+    for h in hromadas():
+        parts = h.name.replace(")", "").split("(")
+        out.append(tuple(_stem(p) for p in parts if p.strip()))
+    return out
+
+
+class Found(NamedTuple):
+    items: list[int]     # громады (индексы в hromadas())
+    exact: bool          # False — точное место не нашли, это весь район или несколько громад
+
+
+def locate(a: dict) -> Found:
+    """Где на карте тревога на район или громаду.
+
+    Громада: точное название → основа в названии («м. Харків та Харківська…») →
+    начало основы («м. Чернігів» → «Чернігівська») → похожее название в том же районе
+    (опечатки источников). Одноимённые громады разводим по району и по «м.» в названии
+    (городская громада). Не нашли — весь район тревоги (exact=False), не знаем района —
+    пусто (область закрасится светлым целиком)."""
     if alerts.is_whole_oblast(a):
-        return []
-    hs = hromadas()
+        return Found([], True)
+    hs, names = hromadas(), _names()
     cands = _by_oblast().get(_key(a.get("location_oblast")), [])
     title = a.get("location_title") or ""
     st = _stem(title)
     if not st or not cands:
-        return []
+        return Found([], False)
     if a.get("location_type") == "raion" or title.lower().endswith(" район"):
-        return [i for i in cands if _stem(hs[i].raion) == st]
-    # громада: точное совпадение основы, иначе основа громады в названии
-    # («м. Харків та Харківська територіальна громада»), иначе название — начало
-    # основы («м. Чернігів» → «Чернігівська»)
+        found = [i for i in cands if _stem(hs[i].raion) == st]
+        return Found(found, bool(found))
+    rs = _stem(a.get("location_raion"))
+    in_raion = [i for i in cands if _stem(hs[i].raion) == rs] if rs else []
+    text = _text(title)
+    city = text.startswith("м. ")
+
+    def best(found: list[int]) -> list[int]:
+        if len(found) > 1 and in_raion:
+            found = [i for i in found if i in in_raion] or found
+        if len(found) > 1:
+            found = [i for i in found if hs[i].city == city] or found
+        return found
+
+    ambiguous: list[int] = []
     for test in (lambda n: n == st,
-                 lambda n: places._has(n, title),
+                 lambda n: places._has(n, text),
                  lambda n: len(st) >= 4 and n.startswith(st)):
-        found = [i for i in cands if test(_stem(hs[i].name))]
-        if len(found) > 1 and a.get("location_raion"):
-            rs = _stem(a["location_raion"])
-            found = [i for i in found if _stem(hs[i].raion) == rs] or found
+        found = best([i for i in cands if any(test(n) for n in names[i])])
         if len(found) == 1:
-            return found
-        if found:   # несколько одноимённых — не угадываем
-            return []
-    return []
+            return Found(found, True)
+        if found:   # несколько одноимённых — не угадываем, закрасим все (приблизительно)
+            ambiguous = found
+            break
+    if not ambiguous:
+        pool = in_raion or cands
+        scores = sorted(((max(SequenceMatcher(None, st, n).ratio() for n in names[i]), i)
+                         for i in pool), reverse=True)
+        if scores and scores[0][0] >= FUZZY and (len(scores) == 1 or scores[1][0] < scores[0][0]):
+            return Found([scores[0][1]], True)
+    if ambiguous and len({hs[i].raion for i in ambiguous}) == 1:
+        return Found(ambiguous, False)
+    return Found(in_raion, False)
+
+
+def find_area(a: dict) -> list[int]:
+    """Громады, которые точно покрывает тревога на район или громаду; пусто — не нашли
+    точно (или тревога на всю область)."""
+    f = locate(a)
+    return f.items if f.exact else []
+
+
+_logged: set[str] = set()
+
+
+def _log_miss(a: dict, found: Found):
+    key = f"{a.get('location_oblast')}|{a.get('location_raion')}|{a.get('location_title')}"
+    if key in _logged:
+        return
+    _logged.add(key)
+    log.info("карта: место тревоги не найдено точно (%s): %s",
+             "весь район" if found.items else "вся область", key)
 
 
 class Picture(NamedTuple):
     states: dict[str, str]     # {область: "whole" | "part"}
     areas: frozenset[int]      # громады под тревогой (части областей)
     loose: frozenset[str]      # области с тревогой в части, место которой не нашли
+    approx: frozenset[int] = frozenset()   # громады приблизительно (весь район тревоги)
 
 
 def analyze(items) -> Picture:
@@ -132,6 +211,7 @@ def analyze(items) -> Picture:
     states = oblast_states(items)
     names = {_key(n): n for n in geometry()["oblasts"]}
     areas: set[int] = set()
+    approx: set[int] = set()
     loose: set[str] = set()
     for a in items:
         if alerts.is_whole_oblast(a):
@@ -139,12 +219,16 @@ def analyze(items) -> Picture:
         ob = names.get(_key(a.get("location_oblast")))
         if not ob or states.get(ob) == "whole":
             continue
-        found = find_area(a)
-        if found:
-            areas.update(found)
+        found = locate(a)
+        if found.exact:
+            areas.update(found.items)
+            continue
+        _log_miss(a, found)
+        if found.items:
+            approx.update(found.items)
         else:
             loose.add(ob)
-    return Picture(states, frozenset(areas), frozenset(loose))
+    return Picture(states, frozenset(areas), frozenset(loose), frozenset(approx - areas))
 
 
 def oblast_states(items) -> dict[str, str]:
@@ -192,9 +276,10 @@ def _short(name: str, lang: str | None) -> str:
 
 
 def render(states: dict[str, str], mine=(), lang: str | None = None,
-           areas=frozenset(), loose=None) -> bytes:
-    """PNG карты. states, areas, loose — из analyze() (без areas/loose области
-    с тревогой в части закрашиваются целиком), mine — области чата (обводка)."""
+           areas=frozenset(), loose=None, approx=frozenset()) -> bytes:
+    """PNG карты с легендой. states, areas, loose, approx — из analyze() (без
+    areas/loose области с тревогой в части закрашиваются целиком), mine — области
+    чата (обводка)."""
     from PIL import Image, ImageDraw
 
     g = geometry()
@@ -221,9 +306,10 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
         for poly in g["oblasts"][name]:
             d.polygon(px(poly), fill=color(name))
     hs = hromadas()
-    for i in areas:
-        for poly in hs[i].polys:
-            d.polygon(px(poly), fill=PART, outline=PART, width=SS)
+    for group, fill in ((approx, PART_LIGHT), (areas, PART)):
+        for i in group:
+            for poly in hs[i].polys:
+                d.polygon(px(poly), fill=fill, outline=fill, width=SS)
     # границы областей — поверх громад
     for name in order:
         for poly in g["oblasts"][name]:
@@ -249,11 +335,34 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
                 x, y = _centroid(px(big))
             fill = TEXT_ON_RED if states.get(name) == "whole" else TEXT
             d.text((x, y), _short(name, lang), font=font, fill=fill, anchor="mm")
+        _legend(d, h * SS, lang, bool(mine), bool(approx or loose))
 
     img = img.resize((w, h), Image.LANCZOS)
     buf = io.BytesIO()
     img.save(buf, "PNG", optimize=True)
     return buf.getvalue()
+
+
+def _legend(d, bottom: int, lang: str | None, mine: bool, approx: bool):
+    """Легенда в левом нижнем углу (там море и пусто): цвет — что значит."""
+    rows = [(WHOLE, None, "map_lg_whole"), (PART, None, "map_lg_part")]
+    if approx:
+        rows.append((PART_LIGHT, None, "map_lg_approx"))
+    rows.append((NONE, None, "map_lg_none"))
+    if mine:
+        rows.append((None, MINE, "map_lg_mine"))
+    font = _font(12 * SS)
+    box, gap, row = 14 * SS, 7 * SS, 21 * SS
+    x = PAD * SS
+    y = bottom - PAD * SS - row * len(rows)
+    for fill, outline, key in rows:
+        rect = (x, y + (row - box) // 2, x + box * 3 // 2, y + (row + box) // 2)
+        if fill:
+            d.rectangle(rect, fill=fill)
+        else:
+            d.rectangle(rect, outline=outline, width=2 * SS)
+        d.text((rect[2] + gap, y + row // 2), i18n.t(lang, key), font=font, fill=TEXT, anchor="lm")
+        y += row
 
 
 def caption(states: dict[str, str], mine=(), lang: str | None = None, when: str = "") -> str:

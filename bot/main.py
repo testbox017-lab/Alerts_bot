@@ -756,7 +756,8 @@ async def send_map(chat_id: int, sub: Sub | None):
     states = pic.states
     mine = sub.oblasts if sub else []
     try:
-        png = await asyncio.to_thread(alertmap.render, states, mine, lang, pic.areas, pic.loose)
+        png = await asyncio.to_thread(alertmap.render, states, mine, lang,
+                                      pic.areas, pic.loose, pic.approx)
     except Exception as e:  # noqa: BLE001
         log.exception("карта тревог")
         return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)))

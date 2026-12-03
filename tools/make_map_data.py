@@ -113,7 +113,12 @@ def hromadas(src: str, project) -> list:
             if len(pts) >= 3:
                 res.append(pts)
         if res:
-            out.append({"o": ob, "r": _fix(p.get("ADMIN_2")), "n": _fix(p.get("ADMIN_3")), "p": res})
+            h = {"o": ob, "r": _fix(p.get("ADMIN_2")), "n": _fix(p.get("ADMIN_3")), "p": res}
+            # «міська» громада — с центром в городе: одноимённые громады в одном районе
+            # («м. Покров та Покровська» и «Покровська» сельская) различаем по ней
+            if "міськ" in (p.get("TYPE") or "").translate(LATIN):
+                h["c"] = 1
+            out.append(h)
     return out
 
 
