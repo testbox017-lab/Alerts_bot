@@ -745,14 +745,21 @@ async def cmd_status(m: Message):
                 reply_markup=kb([[(T(lang, "map_btn"), "map"), (T(lang, "stats_btn"), "st:1")]]))
 
 
-async def send_map(chat_id: int, sub: Sub | None):
+def topic_of(m) -> int | None:
+    """Тема форума, из которой пришла команда или кнопка: ответ — туда же, а не в «General»."""
+    return getattr(m, "message_thread_id", None) if getattr(m, "is_topic_message", None) else None
+
+
+async def send_map(chat_id: int, sub: Sub | None, topic: int | None = None):
     """Карта тревог по всей Украине из последнего снимка (без лишних запросов к API)."""
     lang = sub.lang if sub else None
     try:
         cur = await current_alerts()
     except Exception as e:  # noqa: BLE001
-        return await bot.send_message(chat_id, T(lang, "alerts_api_error", x=alerts.err_text(e)))
-    pic = alertmap.analyze(cur.values())
+        return await bot.send_message(chat_id, T(lang, "alerts_api_error", x=alerts.err_text(e)),
+                                      message_thread_id=topic)
+    # поиск громад (похожие названия) и рисование — не в цикле событий, чтобы не тормозить опросы
+    pic = await asyncio.to_thread(alertmap.analyze, list(cur.values()))
     states = pic.states
     mine = sub.oblasts if sub else []
     now = datetime.now(TZ)
@@ -761,21 +768,23 @@ async def send_map(chat_id: int, sub: Sub | None):
                                       pic.approx, now.strftime("%d.%m.%Y %H:%M"))
     except Exception as e:  # noqa: BLE001
         log.exception("карта тревог")
-        return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)))
+        return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
+                                      message_thread_id=topic)
     text = alertmap.caption(states, mine, lang, now.strftime("%H:%M"))
     text += "\n" + T(lang, "source_line", source=alerts.source_name(None, lang))
-    await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_map.png"), caption=text[:1024])
+    await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_map.png"), caption=text[:1024],
+                         message_thread_id=topic)
 
 
 @dp.message(Command("map"))
 async def cmd_map(m: Message):
-    await send_map(m.chat.id, db.get(m.chat.id))
+    await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
 
 
 @dp.callback_query(F.data == "map")
 async def cb_map(c: CallbackQuery):
     await c.answer()
-    await send_map(c.message.chat.id, db.get(c.message.chat.id))
+    await send_map(c.message.chat.id, db.get(c.message.chat.id), topic_of(c.message))
 
 
 @dp.message(Command("stats"))

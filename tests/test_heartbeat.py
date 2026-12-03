@@ -84,3 +84,16 @@ def test_heartbeat_loop_pings_and_survives_errors(monkeypatch):
     except asyncio.CancelledError:
         pass
     assert calls == [URL, URL, URL]
+
+
+class Msg:
+    def __init__(self, topic, is_topic):
+        self.message_thread_id = topic
+        self.is_topic_message = is_topic
+
+
+def test_map_answers_in_same_forum_topic():
+    assert main.topic_of(Msg(42, True)) == 42
+    # обычная группа: thread id есть у ответов, но это не тема форума
+    assert main.topic_of(Msg(42, None)) is None
+    assert main.topic_of(object()) is None
