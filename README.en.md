@@ -107,6 +107,8 @@ While the secrets are not set, the deploy step is skipped with a warning.
 | `DEFAULT_SUMMARY` | 07:00 | morning summary time for new chats (and existing ones on first start after the update); empty = off |
 | `ALERT_LOG_DAYS` | 31 | how many days of alert history to keep for `/stats` |
 | `POSSIBLE_AS_OFF` | 1 | `1` treats "possible outage" slots as outages, `0` ignores them |
+| `HEALTHCHECK_URL` | — | external heartbeat (e.g. a [healthchecks.io](https://healthchecks.io) check URL, period 1 min, grace 5 min): pinged while all background loops are alive, `…/fail` if one is stuck; empty = off |
+| `HEALTHCHECK_INTERVAL` | 60 | heartbeat interval, seconds (min 30) |
 
 ## Manual run / development
 

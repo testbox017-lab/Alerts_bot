@@ -61,7 +61,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 `BOT_TOKEN`, `ALERTS_TOKEN` (alerts.in.ua), `UKRAINEALARM_TOKEN`, `ALERTS_SOURCE`, `ADMIN_IDS`,
 `ALERTS_POLL_SECONDS`, `UKRAINEALARM_POLL_SECONDS`,
 `POWER_POLL_SECONDS`, `POWER_UNREACHABLE_MIN`, `POWER_STALE_HOURS`, `DEFAULT_REMIND`, `DEFAULT_SUMMARY`, `ALERT_LOG_DAYS`, `POSSIBLE_AS_OFF`,
-`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`. Описание — в `bot/config.py` и `.env.example`.
+`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`, `HEALTHCHECK_URL`, `HEALTHCHECK_INTERVAL`. Описание — в `bot/config.py` и `.env.example`.
 
 **После изменения `.env` на сервере:** `cd ~/alerts_bot && docker compose up -d --force-recreate` (простой `restart` не перечитывает `.env`).
 
@@ -103,6 +103,8 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - проверка кода (2026-12-02): ключ тревоги с областью, тревоги/відбої за время перезапуска, кнопки не съедают «графік оновлено», `/svet завтра`, длинные сообщения частями, анонимные админы групп, `/regions` ukrainealarm с зеркала.
 - карта тревог `/map` (кнопка 🗺 Карта под «Тривоги зараз», `bot/alertmap.py`).
 - карта: легенда цветов на картинке, точнее поиск громад (одноимённые, переименования, опечатки), не нашли громаду — светлым её район (#39). Дата и время снимка (по Киеву) — в левом верхнем углу карты.
+- внешний пульс healthchecks.io (#42): `HEALTHCHECK_URL`, раз в `HEALTHCHECK_INTERVAL` с — сигнал, если все фоновые циклы живы (`main.stuck_loops`), иначе `…/fail`.
+- проверка кода (2026-12-03): карта в группах-форумах приходит в ту же тему, откуда её попросили; поиск громад для карты — не в цикле событий.
 
 ## Принятые решения и почему
 
