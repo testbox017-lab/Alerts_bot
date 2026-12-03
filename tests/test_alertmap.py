@@ -89,3 +89,46 @@ def test_analyze():
     assert p.areas and all(hs[i].oblast == "Чернігівська область" for i in p.areas)
     png = alertmap.render(p.states, [], "uk", p.areas, p.loose)
     assert png[:4] == b"\x89PNG"
+
+
+def test_same_name_hromadas_city_vs_village():
+    # в Нікопольському районі дві «Покровські»: міська (м. Покров) і сільська
+    hs = alertmap.hromadas()
+    city = alertmap.find_area(H("м. Покров та Покровська територіальна громада",
+                                "Дніпропетровська область", "hromada", "Нікопольський район"))
+    vil = alertmap.find_area(H("Покровська територіальна громада",
+                               "Дніпропетровська область", "hromada", "Нікопольський район"))
+    assert len(city) == 1 and len(vil) == 1 and city != vil
+    assert hs[city[0]].city and not hs[vil[0]].city
+
+
+def test_renamed_hyphen_and_typos():
+    hs = alertmap.hromadas()
+    cases = [("м. Новомосковськ та Новомосковська територіальна громада", "Дніпропетровська область",
+              "Новомосковський район", "Самарівська"),
+             ("Русько-Полянська територіальна громада", "Черкаська область", "Черкаський район",
+              "Руськополянська"),
+             ("Карапачівська територіальна громада", "Чернівецька область", "Чернівецький район",
+              "Карапчівська"),
+             ("Жданівська територіальна громада", "Вінницька область", "Хмільницький район",
+              "Війтівецька (Жданівська)")]
+    for title, ob, raion, want in cases:
+        r = alertmap.find_area(H(title, ob, "hromada", raion))
+        assert len(r) == 1 and hs[r[0]].name == want, title
+    r = alertmap.find_area(H("Червоноградський район", "Львівська область", "raion"))
+    assert r and all(hs[i].raion == "Шептицький район" for i in r)
+
+
+def test_unknown_hromada_falls_back_to_raion():
+    hs = alertmap.hromadas()
+    f = alertmap.locate(H("Вигадана громада", "Харківська область", "hromada", "Чугуївський район"))
+    assert not f.exact and len(f.items) > 3 and all(hs[i].raion == "Чугуївський район" for i in f.items)
+    # две одноимённые в одном районе, источник не различает — обе, приблизительно
+    f = alertmap.locate(H("Миколаївська територіальна громада", "Сумська область", "hromada",
+                          "Сумський район"))
+    assert not f.exact and len(f.items) == 2
+    p = alertmap.analyze([H("Вигадана громада", "Харківська область", "hromada", "Чугуївський район"),
+                          H("Вигадана громада", "Львівська область", "hromada")])
+    assert p.loose == {"Львівська область"} and p.approx and not p.areas
+    png = alertmap.render(p.states, ["Харківська область"], "ru", p.areas, p.loose, p.approx)
+    assert png[:4] == b"\x89PNG"
