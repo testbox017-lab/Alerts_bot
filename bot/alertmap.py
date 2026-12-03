@@ -341,7 +341,7 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
         _legend(d, h * SS, lang, bool(mine), bool(approx or loose))
     bold = _font(15 * SS, BOLD + FONTS)
     if when and bold:
-        d.text((PAD * SS, PAD * SS), when, font=bold, fill=TEXT, anchor="lt")
+        d.text((PAD * SS, PAD * SS), i18n.t(lang, "map_asof", time=when), font=bold, fill=TEXT, anchor="lt")
 
     img = img.resize((w, h), Image.LANCZOS)
     buf = io.BytesIO()
