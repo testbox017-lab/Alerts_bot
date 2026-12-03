@@ -1553,9 +1553,7 @@ async def check_text(lang: str | None) -> str:
         out.append("\n".join(block))
 
     # рассылки: фоновые циклы живы + ближайшая
-    mono = time.monotonic()
-    stuck = [T(lang, f"hc_loop_{name}") for name, period in LOOP_PERIOD.items()
-             if mono - beats.get(name, STARTED) > 2 * period() + 60]
+    stuck = [T(lang, f"hc_loop_{name}") for name in stuck_loops()]
     if stuck:
         add(health.RED, T(lang, "hc_send_bad", x=", ".join(stuck)), out)
     else:
@@ -1595,6 +1593,43 @@ async def cb_check(c: CallbackQuery):
 async def fallback(m: Message):
     # любое непонятное сообщение в личке возвращает кнопки меню
     await reply(m, T(lang_of(m.chat.id), "menu_below"))
+
+
+def stuck_loops(mono: float | None = None) -> list[str]:
+    """Фоновые циклы, которые давно не отмечались (дольше двух своих периодов и минуты)."""
+    mono = time.monotonic() if mono is None else mono
+    return [name for name, period in LOOP_PERIOD.items() if mono - beats.get(name, STARTED) > 2 * period() + 60]
+
+
+async def send_heartbeat(session: aiohttp.ClientSession, url: str, stuck: list[str]) -> bool:
+    """Один сигнал пульса. Все циклы живы — GET url; какой-то завис — POST url/fail с их названиями."""
+    timeout = aiohttp.ClientTimeout(total=10)
+    if stuck:
+        async with session.post(url + "/fail", data=("stuck: " + ", ".join(stuck)).encode(),
+                                timeout=timeout) as r:
+            return r.status < 400
+    async with session.get(url, timeout=timeout) as r:
+        return r.status < 400
+
+
+async def heartbeat_loop():
+    """Внешний пульс: если бот завис целиком или у него встал фоновый цикл, внешний сервис
+    (healthchecks.io) сам напишет владельцу. Адрес в лог не пишем: по нему можно слать сигналы."""
+    if not config.HEALTHCHECK_URL:
+        return
+    ok_before = None
+    while True:
+        stuck = stuck_loops()
+        try:
+            ok = await send_heartbeat(http, config.HEALTHCHECK_URL, stuck)
+        except Exception as e:  # noqa: BLE001
+            ok = False
+            if ok_before is not False:
+                log.warning("heartbeat: %s", type(e).__name__)
+        if ok != ok_before:
+            log.info("heartbeat: %s%s", "ok" if ok else "fail", f" (stuck: {', '.join(stuck)})" if stuck else "")
+            ok_before = ok
+        await asyncio.sleep(config.HEALTHCHECK_INTERVAL)
 
 
 # ---------- запуск ----------
@@ -1639,7 +1674,7 @@ async def main():
     bot = Bot(config.BOT_TOKEN)
     http = aiohttp.ClientSession()
     await set_commands()
-    loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop]
+    loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop]
     tasks = [asyncio.create_task(supervise(f)) for f in loops]
     try:
         await dp.start_polling(bot)

@@ -61,6 +61,12 @@ BACKUP_HOUR = int(os.environ.get("BACKUP_HOUR", "4"))
 BACKUP_KEEP = int(os.environ.get("BACKUP_KEEP", "14"))
 BACKUP_TELEGRAM = os.environ.get("BACKUP_TELEGRAM", "1") == "1"
 
+# Внешний пульс (healthchecks.io и похожие): раз в HEALTHCHECK_INTERVAL секунд бот открывает
+# HEALTHCHECK_URL, если все фоновые циклы живы. Завис цикл — уходит HEALTHCHECK_URL/fail, завис
+# весь процесс — пульс пропадает. В обоих случаях сервис сам пишет владельцу. Пусто — выключено.
+HEALTHCHECK_URL = os.environ.get("HEALTHCHECK_URL", "").strip().rstrip("/")
+HEALTHCHECK_INTERVAL = max(30, int(os.environ.get("HEALTHCHECK_INTERVAL", "60")))
+
 # Версия для проверки связи (/ping): коммит и дата сборки. В Docker-образ их кладёт
 # GitHub Actions (build-args GIT_SHA, BUILD_DATE); локально — «dev».
 BOT_VERSION = os.environ.get("BOT_VERSION", "").strip() or "dev"
