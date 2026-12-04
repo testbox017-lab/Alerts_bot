@@ -166,7 +166,7 @@ BTN_SVET = F.text.in_(i18n.variants("btn_svet"))
 BTN_STATUS = F.text.in_(i18n.variants("btn_status"))
 BTN_SETTINGS = F.text.in_(i18n.variants("btn_settings"))
 BTN_HELP = F.text.in_(i18n.variants("btn_help"))
-REMIND_CHOICES = [0, 10, 15, 30, 60]
+REMIND_CHOICES = [[0, 5, 10, 15, 30], [45, 60, 90, 120]]
 SUMMARY_CHOICES = ["06:00", "07:00", "08:00", "09:00"]
 QUIET_CHOICES = ["22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-07:00"]
 
@@ -324,7 +324,10 @@ def describe(sub: Sub) -> str:
               queues=queue_label(lang, qs)) for src, qs in pq.items()))
     else:
         lines.append(T(lang, "d_power_off"))
-    lines.append(T(lang, "d_remind", n=sub.remind) if sub.remind else T(lang, "d_remind_off"))
+    if not sub.remind:
+        lines.append(T(lang, "d_remind_off"))
+    else:
+        lines.append(T(lang, "d_remind" if sub.remind_on != 0 else "d_remind_offonly", n=sub.remind))
     lines.append(T(lang, "d_summary", x=sub.summary) if sub.summary else T(lang, "d_summary_off"))
     lines.append(T(lang, "d_quiet", x=quiet_label(sub.quiet)) if sub.quiet else T(lang, "d_quiet_off"))
     lines.append(T(lang, "d_lang"))
@@ -546,32 +549,59 @@ async def power_loop():
         await asyncio.sleep(config.POWER_POLL_SECONDS)
 
 
+def queues_tag(sub: Sub, pairs: list[tuple[str, str]]) -> str:
+    """Подпись к напоминанию сразу для нескольких очередей с одинаковым временем:
+    « (черги 1.1, 3.2)» или « (Київська область, черга 3.2; Чернігівська область, черги 1.1, 2.1)»."""
+    pairs = [(src, q) for src, q in pairs if q]
+    if len(pairs) <= 1:
+        return queue_tag(sub, *pairs[0]) if pairs else ""
+    by_src: dict[str, list[str]] = {}
+    for src, q in pairs:
+        by_src.setdefault(src, []).append(q)
+    if len(sub.powers) <= 1:
+        return T(sub.lang, "tag_queues", q=", ".join(q for _, q in pairs))
+    parts = [T(sub.lang, "ob_queues" if len(qs) > 1 else "ob_queue",
+               oblast=power_oblast(src, sub.lang), q=", ".join(qs)) for src, qs in by_src.items()]
+    return f" ({'; '.join(parts)})"
+
+
+def due_for(sub: Sub, now: datetime) -> list[tuple[str, datetime, list[str], str]]:
+    """Напоминания чата, которые пора слать: [(kind, момент, ключи для sent, подпись очередей)].
+    Очереди с одинаковым моментом и видом события собраны в одно сообщение."""
+    since = (now.date() - timedelta(days=1)).isoformat()
+    per_queue = db.schedules_for(sub, since)
+    many = len(per_queue) > 1
+    groups: dict[tuple[str, datetime], tuple[list[str], list[tuple[str, str]]]] = {}
+    for (src, q), by_day in per_queue.items():
+        # ключ для очередей главной области — как до нескольких областей,
+        # чтобы после обновления не пришло повторное напоминание
+        qkey = q if src in ("", sub.main_power) else f"{src}:{q}"
+        for key, kind, t in power.due_reminders(by_day, now, sub.remind, sub.remind_on != 0):
+            key = f"{qkey}|{key}" if many else key
+            if db.was_sent(sub.chat_id, key):
+                continue
+            keys, pairs = groups.setdefault((kind, t), ([], []))
+            keys.append(key)
+            pairs.append((src, q))
+    return [(kind, t, keys, queues_tag(sub, pairs) if many else "")
+            for (kind, t), (keys, pairs) in sorted(groups.items(), key=lambda x: (x[0][1], x[0][0]))]
+
+
 async def reminder_loop():
     while True:
         beats["reminder"] = time.monotonic()
         now = datetime.now(TZ)
-        since = (now.date() - timedelta(days=1)).isoformat()
         items = []
         for sub in db.all():
             if not sub.remind:
                 continue
-            per_queue = db.schedules_for(sub, since)
-            many = len(per_queue) > 1
-            for (src, q), by_day in per_queue.items():
-                # ключ для очередей главной области — как до нескольких областей,
-                # чтобы после обновления не пришло повторное напоминание
-                qkey = q if src in ("", sub.main_power) else f"{src}:{q}"
-                for key, kind, t in power.due_reminders(by_day, now, sub.remind):
-                    key = f"{qkey}|{key}" if many else key
-                    if db.was_sent(sub.chat_id, key):
-                        continue
-                    left = max(0, round((t - now).total_seconds() / 60))
-                    hhmm = f"{t:%H:%M}"
-                    tag = queue_tag(sub, src, q) if many else ""
-                    text = T(sub.lang, "remind_off_msg" if kind == "off" else "remind_on_msg",
-                             left=left, hhmm=hhmm, tag=tag)
+            for kind, t, keys, tag in due_for(sub, now):
+                left = max(0, round((t - now).total_seconds() / 60))
+                text = T(sub.lang, "remind_off_msg" if kind == "off" else "remind_on_msg",
+                         left=left, hhmm=f"{t:%H:%M}", tag=tag)
+                for key in keys:
                     db.mark_sent(sub.chat_id, key, t.date().isoformat(), commit=False)
-                    items.append((sub.chat_id, text))
+                items.append((sub.chat_id, text))
         db.commit()
         await send_many(items)
         await asyncio.sleep(30)
@@ -1047,9 +1077,7 @@ async def cb_set(c: CallbackQuery):
     elif c.data == "set:lg":
         await c.message.edit_text(T(None, "lang_pick"), reply_markup=lang_kb("s"))
     elif c.data == "set:rm":
-        btns = [(T(lang, "off_btn") if n == 0 else T(lang, "remind_min", n=n), f"rm:{n}")
-                for n in REMIND_CHOICES]
-        await c.message.edit_text(T(lang, "remind_now", n=sub.remind), reply_markup=kb([btns]))
+        await c.message.edit_text(remind_prompt(sub), reply_markup=remind_kb(sub))
     elif c.data == "set:sm":
         await c.message.edit_text(summary_prompt(sub), reply_markup=summary_kb(lang))
     elif c.data == "set:qt":
@@ -1088,10 +1116,36 @@ async def show_settings(c: CallbackQuery) -> Sub | None:
     return sub
 
 
+def remind_prompt(sub: Sub) -> str:
+    lang = sub.lang
+    now = T(lang, "remind_now", n=sub.remind) if sub.remind else T(lang, "remind_now_off")
+    return now + "\n" + T(lang, "remind_ask")
+
+
+def remind_kb(sub: Sub) -> InlineKeyboardMarkup:
+    lang = sub.lang
+    rows = [[(("✅ " if n == sub.remind else "") +
+              (T(lang, "off_btn") if n == 0 else T(lang, "remind_min", n=n)), f"rm:{n}") for n in row]
+            for row in REMIND_CHOICES]
+    rows.append([(T(lang, "remind_on_yes" if sub.remind_on != 0 else "remind_on_no"), "rm:on")])
+    return kb(rows)
+
+
 @dp.callback_query(F.data.startswith("rm:"))
 async def cb_remind(c: CallbackQuery):
     if not await cb_guard(c):
         return
+    if c.data == "rm:on":   # «і про включення світла»: вкл/выкл, остаёмся в этом же меню
+        sub = db.get(c.message.chat.id)
+        if not sub:
+            return await c.answer(T(None, "need_start"), show_alert=True)
+        db.update(c.message.chat.id, remind_on=0 if sub.remind_on != 0 else 1)
+        sub = db.get(c.message.chat.id)
+        try:
+            await c.message.edit_text(remind_prompt(sub), reply_markup=remind_kb(sub))
+        except TelegramBadRequest:
+            pass
+        return await c.answer(T(sub.lang, "remind_on_cb" if sub.remind_on else "remind_off_cb"))
     n = int(c.data[3:])
     db.update(c.message.chat.id, remind=n)
     sub = await show_settings(c)
@@ -1507,7 +1561,7 @@ def next_broadcast(now: datetime) -> tuple[int, datetime | None]:
     for sub in subs:
         cands = [health.next_summary(sub.summary, now)]
         if sub.remind:
-            cands += [health.next_reminder(by_day, now, sub.remind)
+            cands += [health.next_reminder(by_day, now, sub.remind, sub.remind_on != 0)
                       for by_day in db.schedules_for(sub, since).values()]
         for t in cands:
             if t and (best is None or t < best):
