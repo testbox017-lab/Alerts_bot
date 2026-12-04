@@ -87,6 +87,7 @@ def test_clear_during_restart_is_announced(monkeypatch):
     db.alerts_sync({alerts.alert_key(a): a}, time.time() - 60)
     sent = run_alerts_loop(monkeypatch, db, {})
     assert len(sent) == 1 and sent[0][1].startswith("✅")
+    assert "\n⏱ Тривала 1 хв · тривога №1 за добу" in sent[0][1]   # длительность из alert_log
 
 
 def test_no_old_clears_after_long_downtime(monkeypatch):

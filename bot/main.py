@@ -645,15 +645,17 @@ async def alerts_loop():
         try:
             current = await fetch_alerts()
             last_alerts, last_alerts_at = current, time.monotonic()
+            closed: dict[str, tuple[float, float, int]] = {}
             try:
-                db.alerts_sync(current, time.time(),
-                               gone_at=float(seen) if first and seen else None)
+                closed = db.alerts_sync(current, time.time(),
+                                        gone_at=float(seen) if first and seen else None)
                 first = False
             except Exception as e:  # noqa: BLE001
                 log.warning("alert log: %s", e)
             if known is not None:
                 new = [current[k] for k in current.keys() - known.keys()]
-                gone = [known[k] for k in known.keys() - current.keys()]
+                gone_keys = known.keys() - current.keys()
+                gone = [known[k] for k in gone_keys]
                 if new or gone:
                     log.info("alerts: +%s -%s", [a["location_title"] for a in new],
                              [a["location_title"] for a in gone])
@@ -663,9 +665,14 @@ async def alerts_loop():
                         for a in new:
                             if alerts.matches(a, sub.oblast, sub.raion):
                                 items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
-                        for a in gone:
+                        for k in gone_keys:
+                            a = known[k]
                             if alerts.matches(a, sub.oblast, sub.raion):
-                                items.append((sub.chat_id, alerts.fmt_clear(a, many, sub.lang)))
+                                text = alerts.fmt_clear(a, many, sub.lang)
+                                if k in closed:   # длительность и номер за сутки из alert_log
+                                    start, end, nth = closed[k]
+                                    text += "\n" + digest.clear_took(end - start, nth, sub.lang)
+                                items.append((sub.chat_id, text))
                     # рассылка идёт в фоне, опрос тревог не ждёт её окончания;
                     # пачки уходят по очереди, так что «відбій» не обгонит тревогу
                     t = asyncio.create_task(_send_alerts(items))

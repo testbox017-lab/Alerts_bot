@@ -15,7 +15,7 @@ Telegram-бот для себя, семьи или группы:
 
 Для остальных областей тревоги работают, а график можно вводить вручную: `/svet 06:00-09:00 15-18`.
 
-У каждой тревоги есть метка уровня, как цвет на картах тревог: 🔴 — тревога по всей области, 🟡 — только в части области (район или громада). В уведомлении о начале тревоги под ней есть строка с расшифровкой.
+У каждой тревоги есть метка уровня, как цвет на картах тревог: 🔴 — тревога по всей области, 🟡 — только в части области (район или громада). В уведомлении о начале тревоги под ней есть строка с расшифровкой. В отбое написано, сколько длилась тревога и какая она по счёту за сутки в этом месте: «⏱ Тривала 1 год 20 хв · тривога №2 за добу».
 
 ## Кнопки и команды
 
@@ -114,14 +114,6 @@ docker compose logs -f
 сохранятся, даже если сервер пропадёт целиком. Получить копию сразу — команда `/backup`
 в личке (только владелец). `BACKUP_TELEGRAM=0` — только на диск, `BACKUP_HOUR=-1` — выключить.
 
-### Внешний пульс (healthchecks.io)
-
-Чтобы узнать, что бот завис или сервер выключился, создайте проверку на
-[healthchecks.io](https://healthchecks.io) (период 1 мин, grace 5 мин) и впишите её адрес в
-`.env`: `HEALTHCHECK_URL=https://hc-ping.com/…` (`HEALTHCHECK_INTERVAL=60` — как часто, с).
-Бот раз в минуту отправляет сигнал, если все фоновые циклы живы; завис цикл — уходит `…/fail`,
-завис весь бот — сигнал пропадает. В обоих случаях сервис сам пишет вам. Пусто — выключено.
-
 Восстановление: остановить бота, положить файл на место базы и запустить снова:
 
 ```bash
@@ -129,6 +121,56 @@ docker compose stop
 cp bot-2026-11-27.db data/bot.db && chown 1000:1000 data/bot.db
 docker compose up -d
 ```
+
+#### Копия на другом сервере
+
+Копии в `data/backups` пропадут вместе с сервером, а файл в Telegram легко пропустить. Поэтому
+второй сервер (Hetzner) раз в сутки сам забирает их по SSH скриптом
+[`tools/offsite_backup.py`](tools/offsite_backup.py) (только Python 3 и rsync, репозиторий там не нужен):
+новые копии проверяются (`PRAGMA integrity_check`), хранятся `--keep=30` последних, а если самая
+свежая старше `--max-age=30` ч или что-то не скачалось — скрипт пишет `FAIL` в лог и, если указан
+`--ping`, шлёт `…/fail` на healthchecks.io. Ключ на рабочем сервере ограничен командой
+`rrsync -ro` одной папкой бэкапов: с ним нельзя войти в shell или что-то изменить, а у рабочего
+сервера нет доступа к копиям на втором.
+
+На втором сервере (Hetzner):
+
+```bash
+apt install -y rsync
+mkdir -p ~/alerts_backup && cd ~/alerts_backup
+curl -fsSLO https://raw.githubusercontent.com/testbox017-lab/alerts_bot/main/tools/offsite_backup.py
+ssh-keygen -t ed25519 -N "" -C alerts-backup -f ~/.ssh/alerts_backup
+ssh-keyscan <IP_OVH> >> ~/.ssh/known_hosts
+cat ~/.ssh/alerts_backup.pub
+```
+
+На рабочем сервере (OVH) — `apt install -y rsync` (в нём есть `rrsync`) и одна строка в
+`/root/.ssh/authorized_keys` (вставить вывод `cat` выше после `restrict `):
+
+```
+command="rrsync -ro /root/alerts_bot/data/backups",restrict ssh-ed25519 AAAA… alerts-backup
+```
+
+Проверка и расписание на втором сервере (`crontab -e`, время сервера; 03:30 UTC — после бэкапа в 4:00 по Киеву):
+
+```bash
+python3 ~/alerts_backup/offsite_backup.py --host root@<IP_OVH> --key ~/.ssh/alerts_backup --dest ~/alerts_backup/copies
+# crontab:
+30 3 * * * python3 /root/alerts_backup/offsite_backup.py --host root@<IP_OVH> --key /root/.ssh/alerts_backup --dest /root/alerts_backup/copies >> /root/alerts_backup/log.txt 2>&1
+```
+
+Для сигнала об ошибках добавьте `--ping https://hc-ping.com/…` (отдельная проверка на healthchecks.io,
+период 1 день, grace 2 ч). Восстановить с этой копии: скачать её с ПК
+(`scp root@<IP_Hetzner>:alerts_backup/copies/bot-ГГГГ-ММ-ДД.db .`), залить на рабочий (или новый) сервер
+и дальше как выше.
+
+### Внешний пульс (healthchecks.io)
+
+Чтобы узнать, что бот завис или сервер выключился, создайте проверку на
+[healthchecks.io](https://healthchecks.io) (период 1 мин, grace 5 мин) и впишите её адрес в
+`.env`: `HEALTHCHECK_URL=https://hc-ping.com/…` (`HEALTHCHECK_INTERVAL=60` — как часто, с).
+Бот раз в минуту отправляет сигнал, если все фоновые циклы живы; завис цикл — уходит `…/fail`,
+завис весь бот — сигнал пропадает. В обоих случаях сервис сам пишет вам. Пусто — выключено.
 
 ## Сколько пользователей выдержит
 
