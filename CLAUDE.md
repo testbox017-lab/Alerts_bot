@@ -45,7 +45,7 @@ README.md (рус.), README.en.md (англ.) — пользовательска
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 125 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 126 тестов, ~5 с, сеть не нужна
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
 docker compose up -d --build # в Docker
@@ -107,6 +107,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - внешний пульс healthchecks.io (#42): `HEALTHCHECK_URL`, раз в `HEALTHCHECK_INTERVAL` с — сигнал, если все фоновые циклы живы (`main.stuck_loops`), иначе `…/fail`.
 - копия бэкапов вне сервера: `tools/offsite_backup.py` на Hetzner (cron), см. README «Копия на другом сервере».
 - проверка кода (2026-12-03): карта в группах-форумах приходит в ту же тему, откуда её попросили; поиск громад для карты — не в цикле событий.
+- відбій с длительностью тревоги и номером за сутки (`DB.alerts_sync` возвращает закрытые тревоги, `digest.clear_took`, текст `clear_took`).
 
 ## Принятые решения и почему
 
