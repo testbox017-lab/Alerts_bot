@@ -138,3 +138,50 @@ def test_render_with_time():
     a = alertmap.render({}, [], "uk", when="03.12.2026 09:08")
     b = alertmap.render({}, [], "uk")
     assert a[:4] == b"\x89PNG" and a != b
+
+
+def test_history_hours_and_overlaps():
+    h = 3600
+    rows = [
+        (A("Харківська область", "Харківська область", "oblast"), 0, 2 * h),
+        (A("Харківська область", "Харківська область", "oblast"), h, 3 * h),      # пересечение
+        (H("Ніжинський район", "Чернігівська область", "raion"), -5 * h, h / 2),   # начало до суток
+        (H("Бахмацька територіальна громада", "Чернігівська область", "hromada",
+           "Ніжинський район"), 0, None),                                       # идёт до сих пор
+        (A("Щось", "Невідома область"), 0, h),
+    ]
+    hist = alertmap.history(rows, 0, 10 * h)
+    assert hist.oblasts == {"Харківська область": 3 * h}
+    hs = alertmap.hromadas()
+    nizhyn = [i for i, x in enumerate(hs) if x.raion.startswith("Ніжин")]
+    bakh = [i for i in nizhyn if hs[i].name.startswith("Бахмац")]
+    assert len(bakh) == 1 and set(hist.areas) == set(nizhyn)
+    assert hist.areas[bakh[0]] == 10 * h          # район 0–0,5 ч и громада 0–10 ч склеены
+    other = next(i for i in nizhyn if i != bakh[0])
+    assert hist.areas[other] == h / 2
+    assert alertmap.hours_color(0) == alertmap.NONE
+    assert alertmap.hours_color(h / 2) == alertmap.HOURS[0][1]
+    assert alertmap.hours_color(13 * h) == alertmap.HOURS[-1][1]
+
+
+def test_history_whole_oblast_counts_in_hromadas():
+    h = 3600
+    rows = [(A("Чернігівська область", "Чернігівська область", "oblast"), 0, 2 * h),
+            (H("Ніжинський район", "Чернігівська область", "raion"), h, 4 * h)]
+    hist = alertmap.history(rows, 0, 10 * h)
+    assert set(hist.areas.values()) == {4 * h}
+
+
+def test_render_history_and_caption():
+    h = 3600
+    rows = [(A("Харківська область", "Харківська область", "oblast"), 0, 5 * h),
+            (A("Сумська область", "Сумська область", "oblast"), 0, h)]
+    hist = alertmap.history(rows, 0, 24 * h)
+    png = alertmap.render_history(hist, ["Чернігівська область"], "uk", "03.12 15:00 – 04.12 15:00")
+    assert png[:4] == b"\x89PNG"
+    uk = alertmap.history_caption(rows, 0, 24 * h, ["Чернігівська область"], None, "uk",
+                                  "03.12 15:00 – 04.12 15:00", "04.12 09:00")
+    assert "Найдовше: Харківська 5 год, Сумська 1 год" in uk
+    assert "Ваші області:" in uk and "04.12 09:00" in uk
+    ru = alertmap.history_caption([], 0, 24 * h, [], None, "ru", "x")
+    assert "За сутки тревог не было" in ru and "Ваши" not in ru
