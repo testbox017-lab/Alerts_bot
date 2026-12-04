@@ -20,4 +20,10 @@ ARG GIT_SHA=dev
 ARG BUILD_DATE=
 ENV BOT_VERSION=$GIT_SHA BOT_BUILD_DATE=$BUILD_DATE
 
+# состояние бота для мониторинга: data/health.json пишет сам бот (bot/selfcheck.py);
+# проблема с источниками или зависший цикл 3 проверки подряд — контейнер unhealthy,
+# и Monitor-bot пишет владельцу с причиной. Портов наружу не нужно.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=180s --retries=3 \
+    CMD ["python", "-m", "bot.selfcheck"]
+
 CMD ["python", "-m", "bot"]
