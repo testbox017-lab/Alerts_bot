@@ -3,6 +3,7 @@
 import json
 import sqlite3
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from . import config
@@ -248,14 +249,27 @@ class DB:
         self.c.commit()
 
     # ----- журнал тревог (для статистики и утренней сводки) -----
-    def alerts_sync(self, current: dict[str, dict], ts: float, gone_at: float | None = None):
+    def alerts_sync(self, current: dict[str, dict], ts: float,
+                    gone_at: float | None = None) -> dict[str, tuple[float, float, int]]:
         """Сверить журнал со снимком активных тревог: новые — открыть, пропавшие — закрыть.
         После перезапуска бота так же: тревоги, закончившиеся, пока бот лежал, закрываются
-        моментом gone_at (последний удачный опрос до перезапуска)."""
-        open_keys = {k for (k,) in self.c.execute("SELECT key FROM alert_log WHERE end_ts IS NULL")}
+        моментом gone_at (последний удачный опрос до перезапуска).
+        Возвращает закрытые тревоги: ключ → (начало, конец, какая по счёту за сутки
+        начала тревоги в этом месте, по Киеву) — для строки в «відбої»."""
+        closed: dict[str, tuple[float, float, int]] = {}
+        open_rows = {k: s for k, s in self.c.execute(
+            "SELECT key,start_ts FROM alert_log WHERE end_ts IS NULL")}
+        open_keys = set(open_rows)
         for k in open_keys - current.keys():
-            self.c.execute("UPDATE alert_log SET end_ts=? WHERE key=? AND end_ts IS NULL",
-                           (gone_at or ts, k))
+            end = gone_at or ts
+            self.c.execute("UPDATE alert_log SET end_ts=? WHERE key=? AND end_ts IS NULL", (end, k))
+            start = open_rows[k]
+            day0 = datetime.fromtimestamp(start, config.TZ).replace(
+                hour=0, minute=0, second=0, microsecond=0).timestamp()
+            (nth,) = self.c.execute(
+                "SELECT COUNT(*) FROM alert_log WHERE key=? AND start_ts>=? AND start_ts<=?",
+                (k, day0, start)).fetchone()
+            closed[k] = (start, end, nth)
         for k in current.keys() - open_keys:
             a = current[k]
             data = {f: a.get(f) for f in ("location_title", "location_oblast", "location_type",
@@ -264,6 +278,7 @@ class DB:
                            (k, json.dumps(data, ensure_ascii=False), ts))
         self.c.execute("INSERT OR REPLACE INTO settings VALUES('alerts_seen', ?)", (str(ts),))
         self.c.commit()
+        return closed
 
     def open_alerts(self) -> dict[str, dict]:
         """Тревоги, открытые в журнале (снимок последнего опроса перед перезапуском)."""
