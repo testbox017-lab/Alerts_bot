@@ -36,6 +36,7 @@ bot/
 tests/            pytest, без сети
 tools/make_map_data.py контуры областей для карты из Natural Earth admin-1
 tools/loadtest.py нагрузочный тест с фейковым Bot API на 127.0.0.1
+tools/smoke.py    проверка Docker-образа в CI (импорт, база, карта со шрифтом)
 Dockerfile, docker-compose.yml, .github/workflows/deploy.yml
 README.md (рус.), README.en.md (англ.) — пользовательская документация, держать в актуальном виде
 ```
@@ -44,7 +45,8 @@ README.md (рус.), README.en.md (англ.) — пользовательска
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 107 тестов, ~2 с, сеть не нужна
+python -m pytest -q          # 141 тест, ~4 с, сеть не нужна
+ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
 docker compose up -d --build # в Docker
@@ -72,7 +74,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - IP-адреса и ключи в репозиторий не кладём (репозиторий публичный).
 - Доступ к серверам — с ПК Dmitry (Windows, папка `D:\Program\prg_py\Alerts_bot`, ключ `~/.ssh/id_ed25519`). На Windows следить за CRLF и кавычками в командах через ssh.
 
-**Автодеплой:** push в `main` → GitHub Actions (`deploy.yml`): pytest → сборка образа `ghcr.io/testbox017-lab/alerts_bot` → по SSH копирует `docker-compose.yml` в `~/alerts_bot`, `docker compose pull && up -d`. Секреты репозитория: `SSH_HOST`, `SSH_USER`, `SSH_KEY` (`SSH_PORT` по желанию), `DEPLOY_HOSTNAME` (по желанию: вывод `hostname` на OVH — деплой на другой сервер падает с ошибкой). В логе шага Pull & restart печатается список контейнеров сервера — по нему видно, куда ушёл деплой. Без секретов деплой пропускается с предупреждением. На PR выполняются только тесты и сборка.
+**Автодеплой:** push в `main` → GitHub Actions (`deploy.yml`): ruff (F, E9) + pytest → сборка образа и `tools/smoke.py` внутри него → публикация `ghcr.io/testbox017-lab/alerts_bot` → по SSH копирует `docker-compose.yml` в `~/alerts_bot`, `docker compose pull && up -d`. Секреты репозитория: `SSH_HOST`, `SSH_USER`, `SSH_KEY` (`SSH_PORT` по желанию), `DEPLOY_HOSTNAME` (по желанию: вывод `hostname` на OVH — деплой на другой сервер падает с ошибкой). В логе шага Pull & restart печатается список контейнеров сервера — по нему видно, куда ушёл деплой. Без секретов деплой пропускается с предупреждением. На PR выполняются только проверки, тесты, сборка и smoke (без публикации). Упал любой шаг — деплоя нет. Деплои из `main` идут по очереди (`concurrency`). `tests/test_contracts.py` статически проверяет, что все ключи `t()/T()` в коде есть в `i18n.UK` и передают нужные `{параметры}`, — новый текст без ключа CI не пропустит.
 
 **Порядок работы:** ветка → PR → Dmitry проверяет и пишет «мержи» → merge в `main` → автодеплой. Не пушить в `main` напрямую.
 

@@ -69,9 +69,11 @@ Everything else is done by GitHub Actions.
 
 On every push to `main`, the workflow `.github/workflows/deploy.yml`:
 
-1. runs the tests;
-2. builds the Docker image and publishes it to `ghcr.io/testbox017-lab/alerts_bot`;
+1. lints the code (`ruff`) and runs the tests (`pytest`, no network);
+2. builds the Docker image, checks it (`tools/smoke.py`: imports, database, map with font) and publishes it to `ghcr.io/testbox017-lab/alerts_bot`;
 3. copies `docker-compose.yml` to `~/alerts_bot` on the server over SSH and runs `docker compose pull && docker compose up -d`.
+
+If any step fails, the following ones are skipped, so broken code never reaches the server. Pull requests run steps 1–2 (without publishing the image). Two pushes in a row deploy one after another.
 
 Required secrets (GitHub → repository → Settings → Secrets and variables → Actions → New repository secret):
 

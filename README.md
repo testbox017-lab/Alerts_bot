@@ -70,9 +70,11 @@ nano .env   # вставить содержимое .env.example и заполн
 
 При каждом push в `main` workflow `.github/workflows/deploy.yml`:
 
-1. гоняет тесты;
-2. собирает Docker-образ и публикует его в `ghcr.io/testbox017-lab/alerts_bot`;
+1. проверяет код (`ruff`) и гоняет тесты (`pytest`, без сети);
+2. собирает Docker-образ, проверяет его (`tools/smoke.py`: импорт, база, карта со шрифтом) и публикует в `ghcr.io/testbox017-lab/alerts_bot`;
 3. по SSH копирует `docker-compose.yml` в `~/alerts_bot` на сервер и делает `docker compose pull && docker compose up -d`.
+
+Если упал любой шаг, следующие не выполняются: сломанный код до сервера не доходит. На pull request выполняются шаги 1–2 (без публикации образа). Два push подряд деплоятся по очереди.
 
 Нужные секреты (GitHub → репозиторий → Settings → Secrets and variables → Actions → New repository secret):
 
