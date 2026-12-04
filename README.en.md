@@ -17,7 +17,7 @@ Kyiv city, Kyiv oblast, Dnipropetrovsk, Odesa (DTEK), Cherkasy, Chernihiv, Khark
 
 In other oblasts alerts still work, and the outage schedule can be entered by hand: `/svet 06:00-09:00 15-18`.
 
-Every alert carries a level mark, like the colours on alert maps: 🔴 means the whole oblast, 🟡 means only part of it (a raion or hromada). The alert-start notification also has a line explaining the mark.
+Every alert carries a level mark, like the colours on alert maps: 🔴 means the whole oblast, 🟡 means only part of it (a raion or hromada). The alert-start notification also has a line explaining the mark. The all-clear says how long the alert lasted and which alert of the day it was for that place: "⏱ Тривала 1 год 20 хв · тривога №2 за добу".
 
 ## Buttons and commands
 
