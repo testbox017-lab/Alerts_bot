@@ -17,7 +17,7 @@ Kyiv city, Kyiv oblast, Dnipropetrovsk, Odesa (DTEK), Cherkasy, Chernihiv, Khark
 
 In other oblasts alerts still work, and the outage schedule can be entered by hand: `/svet 06:00-09:00 15-18`.
 
-Every alert carries a level mark, like the colours on alert maps: 🔴 means the whole oblast, 🟡 means only part of it (a raion or hromada). The alert-start notification also has a line explaining the mark.
+Every alert carries a level mark, like the colours on alert maps: 🔴 means the whole oblast, 🟡 means only part of it (a raion or hromada). The alert-start notification also has a line explaining the mark. The all-clear says how long the alert lasted and which alert of the day it was for that place: "⏱ Тривала 1 год 20 хв · тривога №2 за добу".
 
 Alert types are the ones the sources provide: 🚨 air raid, 💥 artillery shelling threat, ⚔️ urban fights, ☣️ chemical, ☢️ radiation. Unwanted types can be turned off in ⚙️ → 🏷 Типи тривог: neither the start nor the all-clear is sent for them (they still show in "Alerts now" and on the map). Neither alerts.in.ua nor ukrainealarm marks missiles, drones or ballistic threats separately.
 
@@ -30,12 +30,13 @@ After `/start` a menu appears at the bottom of the screen: **💡 Power schedule
 | `/start` | choose oblasts and queues |
 | `/settings` | current settings with "change" buttons |
 | `/status` | active alerts right now |
-| `/map` | alert map of all of Ukraine: 🔴 alert in the whole oblast, 🟡 the raions and hromadas under alert themselves (if a hromada can't be found exactly, its whole raion is pale yellow, or the whole oblast if the raion is unknown too), the chat's oblasts outlined in blue; a colour legend and the date and time (Kyiv) are drawn on the image itself; the caption lists oblasts under alert. Also the "🗺 Карта" button under "🚨 Alerts now". Drawn from the last poll, no extra API requests |
+| `/map` | alert map of all of Ukraine: 🔴 alert in the whole oblast, 🟡 the raions and hromadas under alert themselves (if a hromada can't be found exactly, its whole raion is pale yellow, or the whole oblast if the raion is unknown too), the chat's oblasts outlined in blue; a colour legend and the date and time (Kyiv) are drawn on the image itself; the caption lists oblasts under alert. Also the "🗺 Карта" button under "🚨 Alerts now". Drawn from the last poll, no extra API requests. Below the map, a "🕘 За добу" (last 24 h) button |
+| `/map24` (or `/map 24`) | alert map for the last 24 hours from the alert log: each oblast, raion or hromada is coloured by how many hours it was under alert (under 1 h, 1–3, 3–6, 6–12, over 12 h; a whole-oblast alert counts for all its hromadas, overlaps are merged). The caption lists the five oblasts with the longest alerts and how many alerts and how long in the chat's oblasts (with the raion filter) |
 | `/raion` | pick raions and hromadas with buttons (⚙️ → 📍 Області й райони: the chat's oblasts → ✏️ change oblasts or tap an oblast): oblast → raion → "whole raion" or single hromadas marked ✅; a pick applies only to its own oblast |
 | `/raion Ніжинський, Бахмацька` | the same as text: whole-oblast alerts plus these raions/hromadas in all the chat's oblasts; `/raion clear` for the whole oblast |
 | `/svet` | schedule for today and tomorrow (the "📋 All queues" button shows every queue of the provider; with several oblasts there is one button per oblast) |
 | `/svet 06:00-09:00 15-18` | manual override for today (`/svet zavtra …` for tomorrow, `/svet -` for no outages, `/svet clear` to remove overrides) |
-| `/remind 30` | how many minutes in advance to warn before power goes off and comes back (`0` turns reminders off) |
+| `/remind 30` | how many minutes in advance to warn before power goes off and comes back: "🔌 Через 30 хв (15:00) вимкнуть світло" (`0` turns reminders off). ⚙️ → ⏰ Нагадування offers the same with buttons (5–120 min) plus a "before power returns too" switch, so you can get only the power-off warnings. Queues with the same time come in one message |
 | `/stats` | alert statistics for your oblasts: today and the last 7 days (also the "📊 Статистика" button under "🚨 Alerts now") |
 | `/ping` | connection check: server uptime, Telegram API latency, every alert and schedule source (HTTP code, ms), whether broadcasts run and the next one, bot version; "🔄 Check again" button. Also ⚙️ → 📶 Connection. The active alert source is not queried again (last poll is reused); keyed ukrainealarm at most once per 5 minutes |
 | `/summary 7:00` | morning summary: today's power schedule, alerts over the last 24 hours (ongoing ones counted up to now) and whether an alert is active now; `/summary off` turns it off |
@@ -139,3 +140,43 @@ docker compose stop
 cp bot-2026-11-27.db data/bot.db && chown 1000:1000 data/bot.db
 docker compose up -d
 ```
+
+#### Copy on another server
+
+Copies in `data/backups` disappear together with the server, and a Telegram file is easy to miss. So the
+second server (Hetzner) pulls them over SSH once a day with [`tools/offsite_backup.py`](tools/offsite_backup.py)
+(Python 3 and rsync only, no repo checkout needed): new copies are verified (`PRAGMA integrity_check`),
+the last `--keep=30` are kept, and if the newest one is older than `--max-age=30` h or the download failed,
+the script logs `FAIL` and, with `--ping`, reports `…/fail` to healthchecks.io. On the main server the key is
+restricted by `rrsync -ro` to the backups folder: no shell, no writes, and the main server has no access
+to the copies on the second one.
+
+On the second server (Hetzner):
+
+```bash
+apt install -y rsync
+mkdir -p ~/alerts_backup && cd ~/alerts_backup
+curl -fsSLO https://raw.githubusercontent.com/testbox017-lab/alerts_bot/main/tools/offsite_backup.py
+ssh-keygen -t ed25519 -N "" -C alerts-backup -f ~/.ssh/alerts_backup
+ssh-keyscan <MAIN_IP> >> ~/.ssh/known_hosts
+cat ~/.ssh/alerts_backup.pub
+```
+
+On the main server (OVH): `apt install -y rsync` (ships `rrsync`) and one line in `/root/.ssh/authorized_keys`
+(paste the `cat` output above after `restrict `):
+
+```
+command="rrsync -ro /root/alerts_bot/data/backups",restrict ssh-ed25519 AAAA… alerts-backup
+```
+
+Test and schedule on the second server (`crontab -e`, server time; 03:30 UTC is after the 04:00 Kyiv backup):
+
+```bash
+python3 ~/alerts_backup/offsite_backup.py --host root@<MAIN_IP> --key ~/.ssh/alerts_backup --dest ~/alerts_backup/copies
+# crontab:
+30 3 * * * python3 /root/alerts_backup/offsite_backup.py --host root@<MAIN_IP> --key /root/.ssh/alerts_backup --dest /root/alerts_backup/copies >> /root/alerts_backup/log.txt 2>&1
+```
+
+Add `--ping https://hc-ping.com/…` (a separate healthchecks.io check, period 1 day, grace 2 h) to get alerted on failures.
+Restore from this copy: download it to your PC (`scp root@<SECOND_IP>:alerts_backup/copies/bot-YYYY-MM-DD.db .`),
+upload it to the main (or a new) server and proceed as above.
