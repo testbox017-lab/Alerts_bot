@@ -1641,17 +1641,26 @@ async def heartbeat_loop():
         await asyncio.sleep(config.HEALTHCHECK_INTERVAL)
 
 
+_fallback_since: float | None = None   # с какого момента тревоги идут с запасного источника
+
+
 def selfcheck_data(now: float | None = None, mono: float | None = None) -> dict:
     """Снимок для внешнего мониторинга (data/health.json) — из того же, что /ping, без запросов."""
+    global _fallback_since
     mono = time.monotonic() if mono is None else mono
     chain = config.ALERTS_CHAIN
+    if alerts.current_source() == chain[0]:
+        _fallback_since = None
+    elif _fallback_since is None:
+        _fallback_since = mono
     errs = {alerts.source_name(s): p.err for s, p in alerts.probes.items() if not p.ok and p.err}
     used = db.used_sources() & POWER_SOURCES.keys()
     return selfcheck.build(
         time.time() if now is None else now, stuck_loops(mono),
         mono - (last_alerts_at or STARTED), alerts.poll_seconds(),
         alerts.source_name(), alerts.source_name(chain[0]), errs,
-        {POWER_SOURCES[s][0]: power_problem.get(s) for s in used})
+        {POWER_SOURCES[s][0]: power_problem.get(s) for s in used},
+        mono - _fallback_since if _fallback_since is not None else 0)
 
 
 async def selfcheck_loop():

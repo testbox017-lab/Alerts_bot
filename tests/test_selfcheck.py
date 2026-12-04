@@ -30,7 +30,8 @@ def test_alerts_not_polled_and_fallback():
     assert d["problems"] == ["тревоги не опрашиваются 10 мин (alerts.in.ua: HTTP 503)"]
     # с ключом ukrainealarm опрос раз в 60 с: предел 3 периода + 30 с
     assert build(alerts_age=200, poll=60)["ok"]
-    d = build(source="ukrainealarm", source_errs={"alerts.in.ua": "timeout"})
+    assert build(source="ukrainealarm", fallback_age=60)["ok"]   # короткий сбой не шумит
+    d = build(source="ukrainealarm", source_errs={"alerts.in.ua": "timeout"}, fallback_age=selfcheck.FALLBACK_GRACE)
     assert d["problems"] == ["тревоги с запасного источника ukrainealarm (alerts.in.ua: timeout)"]
 
 

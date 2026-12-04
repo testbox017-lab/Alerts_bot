@@ -17,6 +17,7 @@ from pathlib import Path
 WRITE_EVERY = 30
 FILE_MAX_AGE = 180        # файл старше — бот завис целиком
 ALERTS_MAX_AGE = 300      # тревоги не опрашивались дольше (и не меньше 3 периодов опроса) — проблема
+FALLBACK_GRACE = 600      # на запасном источнике тревог дольше — проблема (короткие сбои не шумят)
 MAX_REASON = 300
 
 
@@ -26,7 +27,7 @@ def path() -> Path:
 
 
 def build(now: float, stuck: list[str], alerts_age: float, poll: int, source: str, primary: str,
-          source_errs: dict[str, str], power: dict[str, str | None]) -> dict:
+          source_errs: dict[str, str], power: dict[str, str | None], fallback_age: float = 0) -> dict:
     """Снимок состояния. problems — то, из-за чего контейнер станет unhealthy;
     warnings — только для сведения (устаревший график бывает ночью и у самих облэнерго)."""
     problems: list[str] = []
@@ -38,7 +39,7 @@ def build(now: float, stuck: list[str], alerts_age: float, poll: int, source: st
         err = source_errs.get(source)
         problems.append(f"тревоги не опрашиваются {int(alerts_age // 60)} мин ({source}"
                         + (f": {err}" if err else "") + ")")
-    elif source != primary:
+    elif source != primary and fallback_age >= FALLBACK_GRACE:
         err = source_errs.get(primary)
         problems.append(f"тревоги с запасного источника {source} ({primary}"
                         + (f": {err}" if err else " недоступен") + ")")
