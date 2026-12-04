@@ -137,3 +137,43 @@ docker compose stop
 cp bot-2026-11-27.db data/bot.db && chown 1000:1000 data/bot.db
 docker compose up -d
 ```
+
+#### Copy on another server
+
+Copies in `data/backups` disappear together with the server, and a Telegram file is easy to miss. So the
+second server (Hetzner) pulls them over SSH once a day with [`tools/offsite_backup.py`](tools/offsite_backup.py)
+(Python 3 and rsync only, no repo checkout needed): new copies are verified (`PRAGMA integrity_check`),
+the last `--keep=30` are kept, and if the newest one is older than `--max-age=30` h or the download failed,
+the script logs `FAIL` and, with `--ping`, reports `…/fail` to healthchecks.io. On the main server the key is
+restricted by `rrsync -ro` to the backups folder: no shell, no writes, and the main server has no access
+to the copies on the second one.
+
+On the second server (Hetzner):
+
+```bash
+apt install -y rsync
+mkdir -p ~/alerts_backup && cd ~/alerts_backup
+curl -fsSLO https://raw.githubusercontent.com/testbox017-lab/alerts_bot/main/tools/offsite_backup.py
+ssh-keygen -t ed25519 -N "" -C alerts-backup -f ~/.ssh/alerts_backup
+ssh-keyscan <MAIN_IP> >> ~/.ssh/known_hosts
+cat ~/.ssh/alerts_backup.pub
+```
+
+On the main server (OVH): `apt install -y rsync` (ships `rrsync`) and one line in `/root/.ssh/authorized_keys`
+(paste the `cat` output above after `restrict `):
+
+```
+command="rrsync -ro /root/alerts_bot/data/backups",restrict ssh-ed25519 AAAA… alerts-backup
+```
+
+Test and schedule on the second server (`crontab -e`, server time; 03:30 UTC is after the 04:00 Kyiv backup):
+
+```bash
+python3 ~/alerts_backup/offsite_backup.py --host root@<MAIN_IP> --key ~/.ssh/alerts_backup --dest ~/alerts_backup/copies
+# crontab:
+30 3 * * * python3 /root/alerts_backup/offsite_backup.py --host root@<MAIN_IP> --key /root/.ssh/alerts_backup --dest /root/alerts_backup/copies >> /root/alerts_backup/log.txt 2>&1
+```
+
+Add `--ping https://hc-ping.com/…` (a separate healthchecks.io check, period 1 day, grace 2 h) to get alerted on failures.
+Restore from this copy: download it to your PC (`scp root@<SECOND_IP>:alerts_backup/copies/bot-YYYY-MM-DD.db .`),
+upload it to the main (or a new) server and proceed as above.
