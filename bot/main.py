@@ -16,7 +16,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile, BufferedInputFile)
 
-from . import alertmap, alerts, backup, config, digest, health, i18n, places, power, sender, ukrainealarm
+from . import alertmap, alerts, backup, config, digest, health, i18n, places, power, selfcheck, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub, power_fields
 from .regions import OBLASTS, POWER_SOURCES, sources_for_oblast
@@ -1641,6 +1641,47 @@ async def heartbeat_loop():
         await asyncio.sleep(config.HEALTHCHECK_INTERVAL)
 
 
+_fallback_since: float | None = None   # с какого момента тревоги идут с запасного источника
+
+
+def selfcheck_data(now: float | None = None, mono: float | None = None) -> dict:
+    """Снимок для внешнего мониторинга (data/health.json) — из того же, что /ping, без запросов."""
+    global _fallback_since
+    mono = time.monotonic() if mono is None else mono
+    chain = config.ALERTS_CHAIN
+    if alerts.current_source() == chain[0]:
+        _fallback_since = None
+    elif _fallback_since is None:
+        _fallback_since = mono
+    errs = {alerts.source_name(s): p.err for s, p in alerts.probes.items() if not p.ok and p.err}
+    used = db.used_sources() & POWER_SOURCES.keys()
+    return selfcheck.build(
+        time.time() if now is None else now, stuck_loops(mono),
+        mono - (last_alerts_at or STARTED), alerts.poll_seconds(),
+        alerts.source_name(), alerts.source_name(chain[0]), errs,
+        {POWER_SOURCES[s][0]: power_problem.get(s) for s in used},
+        mono - _fallback_since if _fallback_since is not None else 0)
+
+
+async def selfcheck_loop():
+    """Пишет data/health.json для HEALTHCHECK контейнера (его читает Monitor-bot).
+    Перестал писать — файл стареет, и healthcheck сам считает бота зависшим."""
+    was = None
+    while True:
+        try:
+            data = selfcheck_data()
+            await asyncio.to_thread(selfcheck.write, data)
+            if data["problems"] != was:
+                if data["problems"]:
+                    log.warning("selfcheck: %s", "; ".join(data["problems"]))
+                elif was:
+                    log.info("selfcheck: ok")
+                was = data["problems"]
+        except Exception as e:  # noqa: BLE001
+            log.warning("selfcheck: %s", alerts.err_text(e))
+        await asyncio.sleep(selfcheck.WRITE_EVERY)
+
+
 # ---------- запуск ----------
 async def supervise(loop_fn):
     """Перезапускает фоновый цикл после неожиданной ошибки. Без этого задача
@@ -1683,7 +1724,7 @@ async def main():
     bot = Bot(config.BOT_TOKEN)
     http = aiohttp.ClientSession()
     await set_commands()
-    loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop]
+    loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop, selfcheck_loop]
     tasks = [asyncio.create_task(supervise(f)) for f in loops]
     try:
         await dp.start_polling(bot)
