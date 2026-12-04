@@ -810,12 +810,51 @@ async def send_map(chat_id: int, sub: Sub | None, topic: int | None = None):
     text = alertmap.caption(states, mine, lang, now.strftime("%H:%M"))
     text += "\n" + T(lang, "source_line", source=alerts.source_name(None, lang))
     await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_map.png"), caption=text[:1024],
-                         message_thread_id=topic)
+                         message_thread_id=topic, reply_markup=kb([[(T(lang, "hist_btn"), "map:24")]]))
+
+
+async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = None):
+    """Карта за последние сутки из журнала alert_log: цвет — сколько часов была тревога."""
+    lang = sub.lang if sub else None
+    now = datetime.now(TZ)
+    start = now - timedelta(days=1)
+    since, until = start.timestamp(), now.timestamp()
+    period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
+    rows = db.alert_rows(since)
+    mine = sub.oblasts if sub else []
+    log_since = db.alert_log_since()
+    log_from = ""
+    if log_since is None or log_since > since:
+        log_from = f"{datetime.fromtimestamp(log_since or until, TZ):%d.%m %H:%M}"
+    try:
+        hist = await asyncio.to_thread(alertmap.history, rows, since, until)
+        png = await asyncio.to_thread(alertmap.render_history, hist, mine, lang, period)
+    except Exception as e:  # noqa: BLE001
+        log.exception("карта тревог за сутки")
+        return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
+                                      message_thread_id=topic)
+    text = alertmap.history_caption(rows, since, until, mine, sub.raion if sub else None,
+                                    lang, period, log_from)
+    await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_24h.png"), caption=text[:1024],
+                         message_thread_id=topic, reply_markup=kb([[(T(lang, "map_now_btn"), "map")]]))
 
 
 @dp.message(Command("map"))
-async def cmd_map(m: Message):
+async def cmd_map(m: Message, command: CommandObject):
+    if (command.args or "").strip():     # /map 24, /map доба — карта за сутки
+        return await send_history_map(m.chat.id, db.get(m.chat.id), topic_of(m))
     await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
+
+
+@dp.message(Command("map24"))
+async def cmd_map24(m: Message):
+    await send_history_map(m.chat.id, db.get(m.chat.id), topic_of(m))
+
+
+@dp.callback_query(F.data == "map:24")
+async def cb_map24(c: CallbackQuery):
+    await c.answer()
+    await send_history_map(c.message.chat.id, db.get(c.message.chat.id), topic_of(c.message))
 
 
 @dp.callback_query(F.data == "map")
@@ -1719,7 +1758,7 @@ async def supervise(loop_fn):
             await asyncio.sleep(30)
 
 
-COMMANDS = ("start", "status", "map", "svet", "stats", "settings", "lang", "ping", "help")
+COMMANDS = ("start", "status", "map", "map24", "svet", "stats", "settings", "lang", "ping", "help")
 
 
 async def set_commands():
