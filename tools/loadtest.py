@@ -111,7 +111,7 @@ async def run(args) -> dict:
     tmp = tempfile.mkdtemp()
     main.db = make_db(os.path.join(tmp, "bot.db"), args.users)
     t_all = time.perf_counter()
-    subs = main.db.all()
+    main.db.all()
     t_all = time.perf_counter() - t_all
     main.bot = Bot("123:FAKE", session=AiohttpSession(
         api=TelegramAPIServer.from_base(f"http://127.0.0.1:{port}")))
