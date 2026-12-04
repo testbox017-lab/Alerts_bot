@@ -51,8 +51,9 @@ CREATE TABLE IF NOT EXISTS alert_log (
 CREATE INDEX IF NOT EXISTS alert_log_open ON alert_log(key, end_ts);
 """
 # столбцы, добавленные после первого запуска: (имя, определение)
-SUB_COLUMNS_ADDED = [("summary", "TEXT"), ("quiet", "TEXT"), ("lang", "TEXT"), ("remind_on", "INTEGER")]
-SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet,lang,remind_on"
+SUB_COLUMNS_ADDED = [("summary", "TEXT"), ("quiet", "TEXT"), ("lang", "TEXT"), ("remind_on", "INTEGER"),
+                     ("mute", "TEXT")]
+SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet,lang,remind_on,mute"
 
 
 @dataclass
@@ -68,10 +69,15 @@ class Sub:
     quiet: str | None = None    # тихие часы «23:00-07:00» или None
     lang: str | None = None     # язык чата "uk"/"ru"; None — украинский (как было до выбора языка)
     remind_on: int | None = None  # 0 — напоминать только об отключении; None/1 — и о включении
+    mute: str | None = None     # типы тревог без уведомлений через запятую: "artillery_shelling,urban_fights"
 
     @property
     def oblasts(self) -> list[str]:
         return [o for o in (self.oblast or "").split(",") if o]
+
+    @property
+    def muted(self) -> set[str]:
+        return {m for m in (self.mute or "").split(",") if m}
 
     @property
     def powers(self) -> list[str]:

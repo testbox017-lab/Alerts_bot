@@ -175,7 +175,7 @@ def settings_kb(owner: bool = False, lang: str | None = None) -> InlineKeyboardM
     rows = [[(T(lang, "set_oblast"), "set:ob"), (T(lang, "set_power"), "set:pw")],
             [(T(lang, "set_remind"), "set:rm"), (T(lang, "set_summary"), "set:sm")],
             [(T(lang, "set_quiet"), "set:qt"), (T(lang, "lang_btn"), "set:lg")],
-            [(T(lang, "set_check"), "hc:run")]]
+            [(T(lang, "set_types"), "set:ty"), (T(lang, "set_check"), "hc:run")]]
     if owner:   # источник общий для всех чатов — кнопка только владельцу бота
         rows[-1].append((T(lang, "set_source"), "src:menu"))
     return kb(rows)
@@ -330,8 +330,25 @@ def describe(sub: Sub) -> str:
         lines.append(T(lang, "d_remind" if sub.remind_on != 0 else "d_remind_offonly", n=sub.remind))
     lines.append(T(lang, "d_summary", x=sub.summary) if sub.summary else T(lang, "d_summary_off"))
     lines.append(T(lang, "d_quiet", x=quiet_label(sub.quiet)) if sub.quiet else T(lang, "d_quiet_off"))
+    muted = [typ for typ in alerts.ALERT_TYPES if typ in sub.muted]
+    if muted:
+        lines.append(T(lang, "d_muted", x=", ".join(type_name(typ, lang) for typ in muted)))
     lines.append(T(lang, "d_lang"))
     return "\n".join(lines)
+
+
+def type_name(typ: str, lang: str | None) -> str:
+    """«Загроза артобстрілу» без значка — для списков."""
+    return T(lang, typ).split(" ", 1)[-1]
+
+
+def types_kb(sub: Sub) -> InlineKeyboardMarkup:
+    """Типы тревог: ✅ — уведомлять, 🔕 — не уведомлять; нажатие переключает."""
+    lang, muted = sub.lang, sub.muted
+    rows = [[(("🔕 " if typ in muted else "✅ ") + type_name(typ, lang), f"ty:{typ}")]
+            for typ in alerts.ALERT_TYPES]
+    rows.append([(T(lang, "done_btn"), "ty:done")])
+    return kb(rows)
 
 
 def quiet_label(spec: str) -> str:
@@ -662,12 +679,13 @@ async def alerts_loop():
                     items = []
                     for sub in db.all():
                         many = len(sub.oblasts) > 1
+                        muted = sub.muted
                         for a in new:
-                            if alerts.matches(a, sub.oblast, sub.raion):
+                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
                                 items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
                         for k in gone_keys:
                             a = known[k]
-                            if alerts.matches(a, sub.oblast, sub.raion):
+                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
                                 text = alerts.fmt_clear(a, many, sub.lang)
                                 if k in closed:   # длительность и номер за сутки из alert_log
                                     start, end, nth = closed[k]
@@ -1128,6 +1146,8 @@ async def cb_set(c: CallbackQuery):
         await c.message.edit_text(summary_prompt(sub), reply_markup=summary_kb(lang))
     elif c.data == "set:qt":
         await c.message.edit_text(quiet_prompt(sub), reply_markup=quiet_kb(lang))
+    elif c.data == "set:ty":
+        await c.message.edit_text(T(lang, "types_prompt"), reply_markup=types_kb(sub))
     else:
         text, markup = power_entry(sub)
         await c.message.edit_text(text, reply_markup=markup)
@@ -1215,6 +1235,30 @@ async def cb_summary_quiet(c: CallbackQuery):
         note = T(lang, "quiet_cb", x=quiet_label(value)) if value else T(lang, "quiet_cb_off")
     if await show_settings(c):
         await c.answer(note)
+
+
+@dp.callback_query(F.data.startswith("ty:"))
+async def cb_types(c: CallbackQuery):
+    if not await cb_guard(c):
+        return
+    sub = db.get(c.message.chat.id)
+    if not sub:
+        return await c.answer(T(None, "need_start"), show_alert=True)
+    typ = c.data[3:]
+    if typ == "done":
+        await show_settings(c)
+        return await c.answer()
+    if typ not in alerts.ALERT_TYPES:
+        return await c.answer()
+    muted = sub.muted ^ {typ}
+    value = ",".join(t for t in alerts.ALERT_TYPES if t in muted) or None
+    db.update(sub.chat_id, mute=value)
+    sub.mute = value
+    try:
+        await c.message.edit_reply_markup(reply_markup=types_kb(sub))
+    except TelegramBadRequest:   # кнопки не изменились (двойное нажатие)
+        pass
+    await c.answer(T(sub.lang, "type_off" if typ in muted else "type_on", x=type_name(typ, sub.lang)))
 
 
 # ---------- выбор районов и громад кнопками ----------
