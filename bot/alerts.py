@@ -159,6 +159,15 @@ def _norm(s: str | None) -> str:
     return (s or "").replace(" ", "").lower()
 
 
+def is_muted(a: dict, mute: set[str] | str | None) -> bool:
+    """Тип тревоги отключён в чате (⚙ → 🏷 Типи тривог)? mute — множество или
+    строка через запятую. Неизвестные типы не отключаются никогда."""
+    if isinstance(mute, str) or mute is None:
+        mute = {m for m in (mute or "").split(",") if m}
+    typ = a.get("alert_type")
+    return typ in ALERT_TYPES and typ in mute
+
+
 def split_oblasts(oblast: str | None) -> list[str]:
     """Области чата хранятся через запятую: «Чернігівська область,Київська область»."""
     return [o.strip() for o in (oblast or "").split(",") if o.strip()]
