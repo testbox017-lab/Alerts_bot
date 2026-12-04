@@ -218,3 +218,20 @@ def test_parse_svitlyachok():
     assert sorted(res, key=power.queue_sort_key) == ["1", "12"]
     with pytest.raises(ValueError):
         power.parse_svitlyachok({"days": {}})
+
+
+def test_static_kherson():
+    from datetime import date
+    res = power.static_schedule("kherson", date(2026, 12, 4))
+    assert sorted(res, key=power.queue_sort_key) == [
+        "1.1", "1.2", "1.3", "2.1", "2.2", "2.3", "3.1", "3.2", "3.3", "4.1", "4.2", "5.1", "5.2"]
+    assert res["1.2"]["2026-12-04"] == [["08:00", "11:00"], ["14:00", "17:00"]]
+    assert set(res["3.1"]) == {"2026-12-04", "2026-12-05"}
+    # каждый час отключены ровно две очереди
+    for h in range(24):
+        t = f"{h:02d}:30"
+        off = [q for q, iv in power.STATIC_SCHEDULES["kherson"].items() if any(a <= t < b for a, b in iv)]
+        assert len(off) == 2, (h, off)
+    # 23:00–24:00 + 00:00–02:00 склеиваются в одно отключение через полночь
+    periods = power.outage_periods(res["3.1"])
+    assert any(s.hour == 23 and e.hour == 2 for s, e in periods)
