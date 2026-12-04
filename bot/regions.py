@@ -19,7 +19,8 @@ _VOE = "https://raw.githubusercontent.com/vn-progr/gpv-voe-vinnytsia/main/data/"
 
 # ключ -> (название для людей, URL JSON с графиком, область для подсказки)
 # Вместо URL может быть "koly:<регион>" (vkardin/koly), "svitlyachok:<регион>"
-# (ABovsh/svitlyachok-data) или "mykolaiv:" (API Миколаївобленерго).
+# (ABovsh/svitlyachok-data), "mykolaiv:" (API Миколаївобленерго) или "static:<регион>"
+# (сталий довідковий графік без щоденних даних, power.STATIC_SCHEDULES).
 POWER_SOURCES: dict[str, tuple[str, str, str]] = {
     "kyiv": ("Київ (ДТЕК)", _DTEK + "kyiv.json", "м. Київ"),
     "kyiv-region": ("Київщина (ДТЕК)", _DTEK + "kyiv-region.json", "Київська область"),
@@ -43,7 +44,13 @@ POWER_SOURCES: dict[str, tuple[str, str, str]] = {
     "volyn": ("Волиньобленерго", "koly:volyn", "Волинська область"),
     "kirovohrad": ("Кіровоградобленерго", "koly:kirovohrad", "Кіровоградська область"),
     "chernivtsi": ("Чернівціобленерго", "svitlyachok:chernivtsi", "Чернівецька область"),
+    "kherson": ("Херсонобленерго (довідково)", "static:kherson", "Херсонська область"),
 }
+
+
+def is_static(src: str) -> bool:
+    """Довідковий графік: показуємо, але без нагадувань і «графік оновлено»."""
+    return src in POWER_SOURCES and POWER_SOURCES[src][1].startswith("static:")
 
 
 def sources_for_oblast(oblast: str) -> list[str]:
