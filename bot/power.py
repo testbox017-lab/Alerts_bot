@@ -265,11 +265,15 @@ def outage_periods(by_day: dict[str, list[Interval]]) -> list[tuple[datetime, da
     return [(s, e) for s, e in merged]
 
 
-def due_reminders(by_day: dict[str, list[Interval]], now: datetime, before_min: int):
-    """События (ключ, kind, момент), до которых осталось 0..before_min минут."""
+def due_reminders(by_day: dict[str, list[Interval]], now: datetime, before_min: int,
+                  on: bool = True):
+    """События (ключ, kind, момент), до которых осталось 0..before_min минут.
+    on=False — только отключения (kind "off"), без «скоро дадут світло»."""
     out = []
     for s, e in outage_periods(by_day):
         for kind, t in (("off", s), ("on", e)):
+            if kind == "on" and not on:
+                continue
             left = (t - now).total_seconds() / 60
             if 0 <= left <= before_min:
                 out.append((f"{kind}|{t.isoformat()}", kind, t))
