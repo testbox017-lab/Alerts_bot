@@ -9,20 +9,33 @@ on:
 env:
   IMAGE: ghcr.io/testbox017-lab/alerts_bot
 
+# два пуша в main подряд: второй деплой ждёт первый, а не идёт параллельно
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # тесты и проверка кода: упали — сборки и деплоя не будет
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-dev.txt
-      - run: python -m pytest -q
+      - name: Lint (ошибки вроде неизвестных имён и лишних импортов)
+        run: ruff check --select F,E9 --output-format=github bot tests tools
+      - name: Tests
+        run: python -m pytest -q
 
   build:
     needs: test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -38,7 +51,21 @@ jobs:
       - name: Commit date (версия для /ping)
         id: meta
         run: echo "date=$(git log -1 --format=%cI)" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
+      # сначала собираем образ локально и проверяем его, и только потом публикуем
+      - name: Build image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          build-args: |
+            GIT_SHA=${{ github.event.pull_request.head.sha || github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.date }}
+          load: true
+          tags: alerts_bot:smoke
+          cache-from: type=gha
+      - name: Smoke test image (импорт, база, карта со шрифтом)
+        run: docker run --rm -i alerts_bot:smoke python - < tools/smoke.py
+      - name: Push image
+        uses: docker/build-push-action@v6
         with:
           context: .
           build-args: |
@@ -52,9 +79,10 @@ jobs:
           cache-to: type=gha,mode=max
 
   deploy:
-    needs: build
+    needs: [test, build]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       packages: read
     env:
