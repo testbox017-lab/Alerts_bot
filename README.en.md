@@ -115,6 +115,12 @@ While the secrets are not set, the deploy step is skipped with a warning.
 | `HEALTHCHECK_URL` | — | external heartbeat (e.g. a [healthchecks.io](https://healthchecks.io) check URL, period 1 min, grace 5 min): pinged while all background loops are alive, `…/fail` if one is stuck; empty = off |
 | `HEALTHCHECK_INTERVAL` | 60 | heartbeat interval, seconds (min 30) |
 
+The container also has a Docker **healthcheck**: every 30 s the bot writes `data/health.json` (what `/ping`
+shows: background loops alive, alerts being polled, not stuck on a backup alert source for over 10 min, power schedules of
+the chosen oblasts loading), and `python -m bot.selfcheck` checks it once a minute. After three failures in a
+row Docker marks the container `unhealthy` with the reason (see `docker inspect`), so any container monitor
+(here: Monitor-bot) reports it. No ports are opened.
+
 ## Manual run / development
 
 ```bash
