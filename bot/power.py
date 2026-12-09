@@ -153,6 +153,38 @@ def parse_svitlyachok(d: dict) -> dict[str, dict[str, list[Interval]]]:
     return res
 
 
+# ---------- Довідкові графіки без щоденних даних (Херсонобленерго) ----------
+# Херсонобленерго не публікує графік на кожен день: на ksoe.com.ua є лише сталий ГПВ
+# (gpv.xls від 03.12.2026, PDF «Графік екстрених відключень… Херсонського енерговузла»),
+# тільки для Херсона й найближчих сіл. Коли його застосовувати, вирішує диспетчер.
+# Тому бот показує ці години як довідку: без напоминань і без «графік оновлено».
+STATIC_SCHEDULES: dict[str, dict[str, list[Interval]]] = {
+    "kherson": {
+        "1": [["08:00", "11:00"], ["14:00", "17:00"]],
+        "2": [["02:00", "05:00"], ["11:00", "14:00"], ["20:00", "23:00"]],
+        "3": [["00:00", "02:00"], ["05:00", "08:00"], ["17:00", "20:00"], ["23:00", "24:00"]],
+        "4": [["00:00", "03:00"], ["06:00", "09:00"], ["12:00", "15:00"], ["18:00", "21:00"]],
+        "5": [["03:00", "06:00"], ["09:00", "12:00"], ["15:00", "18:00"], ["21:00", "24:00"]],
+    },
+}
+# підчерги (години в усіх підчергах однієї черги однакові)
+STATIC_SUBQUEUES = {"kherson": {"1": 3, "2": 3, "3": 3, "4": 2, "5": 2}}
+
+
+def is_static(url: str) -> bool:
+    return url.startswith("static:")
+
+
+def static_schedule(region: str, today: date) -> dict[str, dict[str, list[Interval]]]:
+    """Сталий графік -> {підчерга: {сьогодні, завтра: intervals}}."""
+    days = [(today + timedelta(days=i)).isoformat() for i in (0, 1)]
+    res: dict[str, dict[str, list[Interval]]] = {}
+    for q, iv in STATIC_SCHEDULES[region].items():
+        for n in range(1, STATIC_SUBQUEUES[region][q] + 1):
+            res[f"{q}.{n}"] = {d: [list(x) for x in iv] for d in days}
+    return res
+
+
 async def _get_json(session: aiohttp.ClientSession, url: str):
     async with session.get(url, headers=_HEADERS, timeout=aiohttp.ClientTimeout(total=20)) as r:
         r.raise_for_status()
@@ -163,10 +195,14 @@ async def fetch_source(session: aiohttp.ClientSession, url: str):
     """-> (расписание, текст времени обновления, lastUpdated как datetime или None).
 
     url — либо ссылка на JSON в формате OE_OUTAGE_DATA/outage-data-ua,
-    либо "koly:<id>" (Koly Ye), "svitlyachok:<id>" (Світлячок), "mykolaiv:" (API Миколаївобленерго).
+    либо "koly:<id>" (Koly Ye), "svitlyachok:<id>" (Світлячок), "mykolaiv:" (API Миколаївобленерго),
+    либо "static:<id>" (сталий довідковий графік из STATIC_SCHEDULES, без сети).
     У mykolaiv нет поля lastUpdated, поэтому время обновления — момент загрузки.
     """
     now_txt = f"{datetime.now(TZ):%d.%m.%Y %H:%M}"
+    if is_static(url):
+        # без мережі; «оновлено» = зараз, щоб не було попереджень «графік застарів»
+        return static_schedule(url.removeprefix("static:"), datetime.now(TZ).date()), now_txt, datetime.now(TZ)
     if url.startswith("koly:"):
         d = await _get_json(session, KOLY_URL.format(url.removeprefix("koly:")))
         upd = _koly_stamp(d, "updatedAt")

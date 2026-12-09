@@ -19,7 +19,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
 from . import alertmap, alerts, backup, config, digest, health, i18n, places, power, selfcheck, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub, power_fields
-from .regions import OBLASTS, POWER_SOURCES, sources_for_oblast
+from .regions import OBLASTS, POWER_SOURCES, is_static, sources_for_oblast
 
 log = logging.getLogger("bot")
 dp = Dispatcher()
@@ -38,7 +38,8 @@ STARTED = time.monotonic()                  # для аптайма в пров�
 beats: dict[str, float] = {}
 # официальные страницы графиков, на которые отправляем при проблемах с источником
 POWER_SITES = {"chernihiv": "https://chernihivoblenergo.com.ua/blackouts",
-               "chernivtsi": "https://oblenergo.cv.ua/shutdowns/"}
+               "chernivtsi": "https://oblenergo.cv.ua/shutdowns/",
+               "kherson": "https://ksoe.com.ua/disconnection/"}
 
 T = i18n.t
 
@@ -381,6 +382,8 @@ def summary_text(sub: Sub, now: datetime) -> str:
             else:
                 body = ", ".join(f"{a}–{b}" for a, b in by_day[day]) or T(lang, "no_outages")
                 parts.append(T(lang, "sched_q", tag=tag, body=body))
+        if per_queue and any(is_static(s) for s, _ in per_queue):
+            parts[-1] += static_note([s for s, _ in per_queue], lang)
     if sub.oblasts:
         rows = db.alert_rows((now - timedelta(days=1)).timestamp())
         parts.append(digest.day_text(rows, sub.oblasts, sub.raion, now, lang))
@@ -427,6 +430,12 @@ def queue_tag(sub: Sub, src: str, q: str) -> str:
     return T(sub.lang, "tag_queue", q=q)
 
 
+def static_note(srcs, lang: str | None) -> str:
+    """Пометка под графиком, если среди областей есть довідковий (Херсон)."""
+    return "".join("\n\n" + T(lang, "static_note", name=power_name(s), site=POWER_SITES.get(s, ""))
+                   for s in dict.fromkeys(srcs) if is_static(s))
+
+
 def svet_kb(sub: Sub) -> InlineKeyboardMarkup | None:
     srcs = sub.powers
     if not srcs:
@@ -450,7 +459,7 @@ def all_queues_text(sub: Sub, src: str, offset: int) -> str:
         body = ", ".join(f"{a}–{b}" for a, b in data[q]) or T(lang, "no_outages")
         mark = "👉 " if q in mine else ""
         lines.append(f"{mark}{q}: {body}")
-    return title + f"({power.fmt_day(day, [])[:5]})\n" + "\n".join(lines)
+    return title + f"({power.fmt_day(day, [])[:5]})\n" + "\n".join(lines) + static_note([src], lang)
 
 
 def schedule_text(sub: Sub) -> str:
@@ -467,7 +476,7 @@ def schedule_text(sub: Sub) -> str:
 
     if len(per_queue) == 1:
         (src, _), data = next(iter(per_queue.items()))
-        return T(lang, "outages") + ":\n" + "\n".join(lines(src, data))
+        return T(lang, "outages") + ":\n" + "\n".join(lines(src, data)) + static_note([src], lang)
     many_ob = len(sub.powers) > 1
 
     def title(src: str, q: str) -> str:
@@ -479,7 +488,7 @@ def schedule_text(sub: Sub) -> str:
 
     parts = [title(src, q) + ":\n" + ("\n".join(lines(src, data)) or T(lang, "no_sched_yet"))
              for (src, q), data in per_queue.items()]
-    return T(lang, "outages") + "\n\n" + "\n\n".join(parts)
+    return T(lang, "outages") + "\n\n" + "\n\n".join(parts) + static_note([s for s, _ in per_queue], lang)
 
 
 # ---------- источники графиков ----------
@@ -497,6 +506,13 @@ async def refresh_source(src: str, store: bool = True) -> dict[str, list[str]]:
     power_ok_at[src] = datetime.now(TZ)
     power_updated_at[src] = updated_at
     if not store:
+        return {}
+    if is_static(src):
+        # довідковий графік щодня «оновлюється» на новий день — не розсилаємо це
+        for q, days in data.items():
+            for day, iv in days.items():
+                db.sched_put(src, q, day, iv)
+        db.commit()
         return {}
     first = not db.sched_has(src)
     t = today()
@@ -590,6 +606,8 @@ def due_for(sub: Sub, now: datetime) -> list[tuple[str, datetime, list[str], str
     many = len(per_queue) > 1
     groups: dict[tuple[str, datetime], tuple[list[str], list[tuple[str, str]]]] = {}
     for (src, q), by_day in per_queue.items():
+        if is_static(src):   # довідковий графік діє не щодня — не нагадуємо
+            continue
         # ключ для очередей главной области — как до нескольких областей,
         # чтобы после обновления не пришло повторное напоминание
         qkey = q if src in ("", sub.main_power) else f"{src}:{q}"
@@ -1652,7 +1670,7 @@ def next_broadcast(now: datetime) -> tuple[int, datetime | None]:
         cands = [health.next_summary(sub.summary, now)]
         if sub.remind:
             cands += [health.next_reminder(by_day, now, sub.remind, sub.remind_on != 0)
-                      for by_day in db.schedules_for(sub, since).values()]
+                      for (src, _), by_day in db.schedules_for(sub, since).items() if not is_static(src)]
         for t in cands:
             if t and (best is None or t < best):
                 best = t

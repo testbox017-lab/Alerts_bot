@@ -130,3 +130,31 @@ def test_single_oblast_output_unchanged(monkeypatch):
     assert main.schedule_text(sub).startswith("💡 Відключення:\n")
     assert "💡 Світло: Чернігівобленерго, черга 1.1" in main.describe(sub)
     assert main.queue_tag(sub, "chernihiv", "1.1") == " (черга 1.1)"
+
+
+def test_kherson_static_reference_no_reminders(monkeypatch):
+    import asyncio
+    from bot import regions
+    assert regions.is_static("kherson") and not regions.is_static("chernihiv")
+    monkeypatch.setattr(main, "db", DB(":memory:"), raising=False)
+    main.db.ensure(1, "t")
+    main.db.update(1, **power_fields({"kherson": ["1.1"]}), remind=30)
+    monkeypatch.setattr(main, "http", None, raising=False)
+    changed = asyncio.run(main.refresh_source("kherson"))
+    assert changed == {}
+    sub = main.db.get(1)
+    text = main.schedule_text(sub)
+    assert "08:00–11:00, 14:00–17:00" in text and "нагадувань за ним немає" in text
+    assert "ksoe.com.ua" in main.all_queues_text(sub, "kherson", 0)
+    # напоминаний нет даже за 30 минут до отключения
+    sent = []
+
+    async def fake_send(items):
+        sent.extend(items)
+        raise asyncio.CancelledError
+    monkeypatch.setattr(main, "send_many", fake_send)
+    try:
+        asyncio.run(main.reminder_loop())
+    except asyncio.CancelledError:
+        pass
+    assert sent == []
