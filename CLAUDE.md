@@ -41,6 +41,7 @@ tools/smoke.py    проверка Docker-образа в CI (импорт, ба
 tools/offsite_backup.py  запускается по cron на Hetzner: забирает data/backups с OVH (rsync, ключ rrsync -ro), проверяет, ротация
 Dockerfile, docker-compose.yml, .github/workflows/deploy.yml
 README.md (рус.), README.en.md (англ.) — пользовательская документация, держать в актуальном виде
+docs/USER_GUIDE.md — подробная инструкция для пользователей (рус.), обновлять при новых командах/кнопках
 ```
 
 ## Как запускать

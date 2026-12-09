@@ -2,6 +2,8 @@
 
 **Русский** · [English](README.en.md)
 
+📖 Подробная инструкция для пользователей: [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+
 Telegram-бот для себя, семьи или группы:
 
 - 🚨 **воздушные тревоги** по выбранным областям (до 5, например где живут родные; можно сузить до районов/громад) — источник: API приложения «Повітряна тривога» ([ukrainealarm.com](https://api.ukrainealarm.com)) или [alerts.in.ua](https://alerts.in.ua);
