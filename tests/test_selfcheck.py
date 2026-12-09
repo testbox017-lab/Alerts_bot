@@ -1,6 +1,5 @@
 """Состояние для внешнего мониторинга (data/health.json + healthcheck контейнера), без сети."""
 
-import json
 import time
 
 from bot import alerts, health, main, selfcheck

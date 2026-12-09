@@ -283,16 +283,6 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
     """PNG карты с легендой. states, areas, loose, approx — из analyze() (без
     areas/loose области с тревогой в части закрашиваются целиком), mine — области
     чата (обводка), when — дата и время снимка («03.12.2026 09:08»), в левом верхнем углу."""
-    from PIL import Image, ImageDraw
-
-    g = geometry()
-    w, h = g["width"] + 2 * PAD, g["height"] + 2 * PAD
-    img = Image.new("RGB", (w * SS, h * SS), BG)
-    d = ImageDraw.Draw(img)
-
-    def px(poly):
-        return [((x + PAD) * SS, (y + PAD) * SS) for x, y in poly]
-
     def color(name):
         st = states.get(name)
         if st == "whole":
@@ -303,16 +293,42 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
             return PART_LIGHT if name in loose else NONE
         return NONE
 
+    fills = {name: color(name) for name in geometry()["oblasts"]}
+    hfills = [(i, PART_LIGHT) for i in approx] + [(i, PART) for i in areas]
+    rows = [(WHOLE, "map_lg_whole"), (PART, "map_lg_part")]
+    if approx or loose:
+        rows.append((PART_LIGHT, "map_lg_approx"))
+    rows.append((NONE, "map_lg_none"))
+    title = i18n.t(lang, "map_asof", time=when) if when else ""
+    return _draw(fills, hfills, mine, lang, [(c, i18n.t(lang, k)) for c, k in rows], title)
+
+
+def _dark(c) -> bool:
+    return 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2] < 150
+
+
+def _draw(fills: dict, hfills, mine, lang: str | None, legend: list, title: str) -> bytes:
+    """Нарисовать карту: fills — цвет области, hfills — [(громада, цвет)] поверх,
+    legend — [(цвет, текст)], title — заголовок в левом верхнем углу."""
+    from PIL import Image, ImageDraw
+
+    g = geometry()
+    w, h = g["width"] + 2 * PAD, g["height"] + 2 * PAD
+    img = Image.new("RGB", (w * SS, h * SS), BG)
+    d = ImageDraw.Draw(img)
+
+    def px(poly):
+        return [((x + PAD) * SS, (y + PAD) * SS) for x, y in poly]
+
     # Київ рисуем поверх области; Севастополь — поверх Криму
     order = sorted(g["oblasts"], key=lambda n: n.startswith("м. "))
     for name in order:
         for poly in g["oblasts"][name]:
-            d.polygon(px(poly), fill=color(name))
+            d.polygon(px(poly), fill=fills.get(name, NONE))
     hs = hromadas()
-    for group, fill in ((approx, PART_LIGHT), (areas, PART)):
-        for i in group:
-            for poly in hs[i].polys:
-                d.polygon(px(poly), fill=fill, outline=fill, width=SS)
+    for i, fill in hfills:
+        for poly in hs[i].polys:
+            d.polygon(px(poly), fill=fill, outline=fill, width=SS)
     # границы областей — поверх громад
     for name in order:
         for poly in g["oblasts"][name]:
@@ -336,12 +352,15 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
             else:
                 big = max(g["oblasts"][name], key=len)
                 x, y = _centroid(px(big))
-            fill = TEXT_ON_RED if states.get(name) == "whole" else TEXT
+            fill = TEXT_ON_RED if _dark(fills.get(name, NONE)) else TEXT
             d.text((x, y), _short(name, lang), font=font, fill=fill, anchor="mm")
-        _legend(d, h * SS, lang, bool(mine), bool(approx or loose))
+        rows = list(legend)
+        if mine:
+            rows.append((None, i18n.t(lang, "map_lg_mine")))
+        _legend(d, h * SS, rows)
     bold = _font(15 * SS, BOLD + FONTS)
-    if when and bold:
-        d.text((PAD * SS, PAD * SS), i18n.t(lang, "map_asof", time=when), font=bold, fill=TEXT, anchor="lt")
+    if title and bold:
+        d.text((PAD * SS, PAD * SS), title, font=bold, fill=TEXT, anchor="lt")
 
     img = img.resize((w, h), Image.LANCZOS)
     buf = io.BytesIO()
@@ -349,25 +368,19 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
     return buf.getvalue()
 
 
-def _legend(d, bottom: int, lang: str | None, mine: bool, approx: bool):
-    """Легенда в левом нижнем углу (там море и пусто): цвет — что значит."""
-    rows = [(WHOLE, None, "map_lg_whole"), (PART, None, "map_lg_part")]
-    if approx:
-        rows.append((PART_LIGHT, None, "map_lg_approx"))
-    rows.append((NONE, None, "map_lg_none"))
-    if mine:
-        rows.append((None, MINE, "map_lg_mine"))
+def _legend(d, bottom: int, rows: list):
+    """Легенда в левом нижнем углу (там море и пусто): [(цвет или None — синяя рамка, текст)]."""
     font = _font(12 * SS)
     box, gap, row = 14 * SS, 7 * SS, 21 * SS
     x = PAD * SS
     y = bottom - PAD * SS - row * len(rows)
-    for fill, outline, key in rows:
+    for fill, text in rows:
         rect = (x, y + (row - box) // 2, x + box * 3 // 2, y + (row + box) // 2)
         if fill:
             d.rectangle(rect, fill=fill)
         else:
-            d.rectangle(rect, outline=outline, width=2 * SS)
-        d.text((rect[2] + gap, y + row // 2), i18n.t(lang, key), font=font, fill=TEXT, anchor="lm")
+            d.rectangle(rect, outline=MINE, width=2 * SS)
+        d.text((rect[2] + gap, y + row // 2), text, font=font, fill=TEXT, anchor="lm")
         y += row
 
 
@@ -386,4 +399,98 @@ def caption(states: dict[str, str], mine=(), lang: str | None = None, when: str 
                             x=", ".join(_short(o, lang) for o in part)))
     if mine:
         lines.append(i18n.t(lang, "map_mine"))
+    return "\n".join(lines)
+
+
+# ---------- карта за сутки: сколько часов была тревога ----------
+# (до скольких часов, цвет); последний — «больше»
+HOURS = ((1, (255, 230, 150)), (3, (252, 184, 86)), (6, (240, 124, 50)),
+         (12, (210, 50, 40)), (None, (120, 16, 28)))
+
+
+class History(NamedTuple):
+    oblasts: dict[str, float]    # {область: секунд тревоги на всю область}
+    areas: dict[int, float]      # {громада: секунд тревоги в ней, вместе с тревогами на всю область}
+
+
+def history(rows, since: float, until: float) -> History:
+    """Сколько длилась тревога за [since, until] в каждой области (на всю область) и
+    громаде (её собственные, её района и всей области; пересечения склеиваются).
+    rows — (тревога, начало, конец или None) из журнала alert_log. Не найденные
+    на карте места не считаем; район без точной громады — весь район (как на /map)."""
+    from .digest import union
+    names = {_key(n): n for n in geometry()["oblasts"]}
+    whole: dict[str, list] = {}
+    local: dict[int, list] = {}
+    found: dict[tuple, list[int]] = {}
+    for a, s, e in rows:
+        s, e = max(s, since), min(until if e is None else e, until)
+        if e <= s:
+            continue
+        ob = names.get(_key(a.get("location_oblast"))) or names.get(_key(a.get("location_title")))
+        if not ob:
+            continue
+        if alerts.is_whole_oblast(a):
+            whole.setdefault(ob, []).append((s, e))
+            continue
+        k = tuple(a.get(f) for f in ("location_oblast", "location_raion", "location_title",
+                                     "location_type"))
+        if k not in found:
+            found[k] = locate(a).items
+        for i in found[k]:
+            local.setdefault(i, []).append((s, e))
+
+    def total(spans):
+        return sum(e - s for s, e in union(spans))
+
+    hs = hromadas()
+    return History({ob: total(sp) for ob, sp in whole.items()},
+                   {i: total(sp + whole.get(names.get(_key(hs[i].oblast)), []))
+                    for i, sp in local.items()})
+
+
+def hours_color(sec: float):
+    if sec <= 0:
+        return NONE
+    for limit, color in HOURS:
+        if limit is None or sec < limit * 3600:
+            return color
+    return HOURS[-1][1]
+
+
+def render_history(hist: History, mine=(), lang: str | None = None, period: str = "") -> bytes:
+    """PNG: цвет области/громады — сколько часов за сутки была тревога; period —
+    «03.12 15:10 – 04.12 15:10» в заголовке."""
+    fills = {name: hours_color(hist.oblasts.get(name, 0)) for name in geometry()["oblasts"]}
+    hfills = sorted(((i, hours_color(sec)) for i, sec in hist.areas.items()),
+                    key=lambda x: hist.areas[x[0]])     # длинные — поверх коротких
+    legend = [(c, i18n.t(lang, f"hist_lg_{n}")) for n, (_, c) in enumerate(HOURS)]
+    legend.append((NONE, i18n.t(lang, "hist_lg_none")))
+    return _draw(fills, hfills, mine, lang, legend, i18n.t(lang, "hist_asof", x=period))
+
+
+def history_caption(rows, since: float, until: float, mine=(), raion: str | None = None,
+                    lang: str | None = None, period: str = "", log_from: str = "") -> str:
+    """Подпись к карте за сутки: где тревога была дольше всего и что в областях чата.
+    log_from — с какого момента ведётся журнал, если позже начала суток («04.12 09:00»)."""
+    from . import digest
+    lines = [i18n.t(lang, "hist_title", x=period)]
+    top = []
+    for ob in geometry()["oblasts"]:
+        n, sec = digest.oblast_stats(rows, ob, None, since, until)
+        if n:
+            top.append((sec, ob))
+    top.sort(reverse=True)
+    if not top:
+        lines.append(i18n.t(lang, "hist_none"))
+    else:
+        lines.append(i18n.t(lang, "hist_top", x=", ".join(
+            f"{_short(ob, lang)} {digest.fmt_duration(sec, lang)}" for sec, ob in top[:5])))
+    if mine:
+        lines.append("")
+        lines.append(i18n.t(lang, "hist_mine"))
+        lines += digest.stats_lines(rows, list(mine), raion, since, until, lang)
+    if log_from:
+        lines.append("")
+        lines.append(i18n.t(lang, "stats_since", x=log_from))
     return "\n".join(lines)

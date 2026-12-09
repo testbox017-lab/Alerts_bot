@@ -138,11 +138,13 @@ def fmt_version(version: str, build_date: str, lang: str | None) -> str:
 
 
 # ---------- ближайшая рассылка ----------
-def next_reminder(by_day: dict, now: datetime, before_min: int) -> datetime | None:
-    """Когда уйдёт следующее напоминание (за before_min до отключения или включения)."""
+def next_reminder(by_day: dict, now: datetime, before_min: int,
+                  on: bool = True) -> datetime | None:
+    """Когда уйдёт следующее напоминание (за before_min до отключения или включения;
+    on=False — только до отключения)."""
     best = None
     for s, e in power.outage_periods(by_day):
-        for t in (s, e):
+        for t in ((s, e) if on else (s,)):
             r = t - timedelta(minutes=before_min)
             if r > now and (best is None or r < best):
                 best = r
