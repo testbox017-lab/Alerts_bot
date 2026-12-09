@@ -2,6 +2,8 @@
 
 [Русский](README.md) · **English**
 
+📖 Detailed user guide (in Russian): [docs/USER_GUIDE.md](docs/USER_GUIDE.md)
+
 A Telegram bot for Ukraine that tells you, your family or your group chat about:
 
 - 🚨 **air-raid alerts** in a chosen oblast (optionally narrowed down to specific raions/hromadas), from the "Povitriana tryvoha" app API ([ukrainealarm.com](https://api.ukrainealarm.com)) or [alerts.in.ua](https://alerts.in.ua);

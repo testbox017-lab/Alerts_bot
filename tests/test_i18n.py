@@ -81,7 +81,7 @@ def test_describe_and_menu_per_chat(monkeypatch):
 
 
 def test_menu_buttons_match_any_language():
-    for key in ("btn_svet", "btn_status", "btn_settings", "btn_help"):
+    for key in ("btn_svet", "btn_status", "btn_map", "btn_settings", "btn_help"):
         assert i18n.variants(key) == {i18n.UK[key], i18n.RU[key]}
 
 

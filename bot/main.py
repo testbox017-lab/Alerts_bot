@@ -149,7 +149,8 @@ async def _send_alerts(items: list[tuple[int, str]]):
 
 
 def _menu(lang: str) -> ReplyKeyboardMarkup:
-    b = [[T(lang, "btn_svet"), T(lang, "btn_status")], [T(lang, "btn_settings"), T(lang, "btn_help")]]
+    b = [[T(lang, "btn_svet"), T(lang, "btn_status")],
+         [T(lang, "btn_map"), T(lang, "btn_settings"), T(lang, "btn_help")]]
     return ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text=x) for x in row] for row in b],
                                resize_keyboard=True, is_persistent=True)
 
@@ -167,6 +168,7 @@ BTN_SVET = F.text.in_(i18n.variants("btn_svet"))
 BTN_STATUS = F.text.in_(i18n.variants("btn_status"))
 BTN_SETTINGS = F.text.in_(i18n.variants("btn_settings"))
 BTN_HELP = F.text.in_(i18n.variants("btn_help"))
+BTN_MAP = F.text.in_(i18n.variants("btn_map"))
 REMIND_CHOICES = [[0, 5, 10, 15, 30], [45, 60, 90, 120]]
 SUMMARY_CHOICES = ["06:00", "07:00", "08:00", "09:00"]
 QUIET_CHOICES = ["22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-07:00"]
@@ -179,6 +181,7 @@ def settings_kb(owner: bool = False, lang: str | None = None) -> InlineKeyboardM
             [(T(lang, "set_types"), "set:ty"), (T(lang, "set_check"), "hc:run")]]
     if owner:   # источник общий для всех чатов — кнопка только владельцу бота
         rows[-1].append((T(lang, "set_source"), "src:menu"))
+    rows.append([(T(lang, "stop_btn"), "stop:ask")])
     return kb(rows)
 
 
@@ -436,14 +439,23 @@ def static_note(srcs, lang: str | None) -> str:
                    for s in dict.fromkeys(srcs) if is_static(s))
 
 
+def has_manual(chat_id: int) -> bool:
+    """Есть ли ручные правки /svet на сегодня или позже (старые дни не показываются)."""
+    t = today()
+    return any(d >= t for d in db.overrides(chat_id))
+
+
 def svet_kb(sub: Sub) -> InlineKeyboardMarkup | None:
     srcs = sub.powers
-    if not srcs:
-        return None
+    rows: list[list[tuple[str, str]]] = []
     if len(srcs) == 1:
-        return kb([[(T(sub.lang, "all_queues_btn"), f"all:{srcs[0]}:0")]])
-    return kb(chunk([(T(sub.lang, "all_queues_ob_btn", x=power_oblast_btn(src, sub.lang)), f"all:{src}:0")
-                     for src in srcs], 2))
+        rows = [[(T(sub.lang, "all_queues_btn"), f"all:{srcs[0]}:0")]]
+    elif srcs:
+        rows = chunk([(T(sub.lang, "all_queues_ob_btn", x=power_oblast_btn(src, sub.lang)), f"all:{src}:0")
+                      for src in srcs], 2)
+    if has_manual(sub.chat_id):
+        rows.append([(T(sub.lang, "manual_clear_btn"), "svet:clr")])
+    return kb(rows) if rows else None
 
 
 def all_queues_text(sub: Sub, src: str, offset: int) -> str:
@@ -887,6 +899,11 @@ async def cmd_map24(m: Message):
     await send_history_map(m.chat.id, db.get(m.chat.id), topic_of(m))
 
 
+@dp.message(BTN_MAP)
+async def btn_map(m: Message):
+    await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
+
+
 @dp.callback_query(F.data == "map:24")
 async def cb_map24(c: CallbackQuery):
     await c.answer()
@@ -1169,6 +1186,43 @@ async def cb_set(c: CallbackQuery):
     else:
         text, markup = power_entry(sub)
         await c.message.edit_text(text, reply_markup=markup)
+    await c.answer()
+
+
+@dp.callback_query(F.data == "svet:clr")
+async def cb_svet_clear(c: CallbackQuery):
+    """Кнопка под графиком: убрать ручные правки /svet (как /svet clear)."""
+    if not await cb_guard(c):
+        return
+    sub = db.get(c.message.chat.id)
+    if not sub:
+        return await c.answer(T(None, "need_start"), show_alert=True)
+    db.override_clear(sub.chat_id)
+    try:
+        await c.message.edit_text(T(sub.lang, "manual_cleared") + "\n" + schedule_text(sub),
+                                  reply_markup=svet_kb(sub))
+    except TelegramBadRequest:
+        pass
+    await c.answer()
+
+
+@dp.callback_query(F.data.startswith("stop:"))
+async def cb_stop(c: CallbackQuery):
+    """⚙️ → 🔕 Відписатися: сначала подтверждение, потом то же, что /stop."""
+    if not await cb_guard(c):
+        return
+    sub = db.get(c.message.chat.id)
+    if not sub:
+        return await c.answer(T(None, "need_start"), show_alert=True)
+    lang = sub.lang
+    if c.data == "stop:ask":
+        await c.message.edit_text(T(lang, "stop_ask"), reply_markup=kb(
+            [[(T(lang, "stop_yes"), "stop:yes"), (T(lang, "rn_back_btn"), "stop:no")]]))
+    elif c.data == "stop:yes":
+        db.delete(sub.chat_id)
+        await c.message.edit_text(T(lang, "unsubscribed"))
+    else:
+        await show_settings(c)
     await c.answer()
 
 
