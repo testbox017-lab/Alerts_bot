@@ -93,6 +93,11 @@ def fmt_duration(sec: float, lang: str | None = None) -> str:
     return i18n.t(lang, "dur_h", h=h) if h else i18n.t(lang, "dur_m", m=m)
 
 
+def clear_took(sec: float, nth: int, lang: str | None = None) -> str:
+    """Строка под «відбоєм»: сколько длилась тревога и какая она за сутки в этом месте."""
+    return i18n.t(lang, "clear_took", d=fmt_duration(max(sec, 60), lang), n=nth)
+
+
 def count_word(n: int, lang: str | None = None) -> str:
     return i18n.plural(lang, n, "alert_1", "alert_2", "alert_5")
 

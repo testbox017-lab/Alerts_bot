@@ -16,7 +16,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile, BufferedInputFile)
 
-from . import alertmap, alerts, backup, config, digest, health, i18n, places, power, sender, ukrainealarm
+from . import alertmap, alerts, backup, config, digest, health, i18n, places, power, selfcheck, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub, power_fields
 from .regions import OBLASTS, POWER_SOURCES, is_static, sources_for_oblast
@@ -167,7 +167,7 @@ BTN_SVET = F.text.in_(i18n.variants("btn_svet"))
 BTN_STATUS = F.text.in_(i18n.variants("btn_status"))
 BTN_SETTINGS = F.text.in_(i18n.variants("btn_settings"))
 BTN_HELP = F.text.in_(i18n.variants("btn_help"))
-REMIND_CHOICES = [0, 10, 15, 30, 60]
+REMIND_CHOICES = [[0, 5, 10, 15, 30], [45, 60, 90, 120]]
 SUMMARY_CHOICES = ["06:00", "07:00", "08:00", "09:00"]
 QUIET_CHOICES = ["22:00-07:00", "23:00-07:00", "23:00-08:00", "00:00-07:00"]
 
@@ -176,7 +176,7 @@ def settings_kb(owner: bool = False, lang: str | None = None) -> InlineKeyboardM
     rows = [[(T(lang, "set_oblast"), "set:ob"), (T(lang, "set_power"), "set:pw")],
             [(T(lang, "set_remind"), "set:rm"), (T(lang, "set_summary"), "set:sm")],
             [(T(lang, "set_quiet"), "set:qt"), (T(lang, "lang_btn"), "set:lg")],
-            [(T(lang, "set_check"), "hc:run")]]
+            [(T(lang, "set_types"), "set:ty"), (T(lang, "set_check"), "hc:run")]]
     if owner:   # источник общий для всех чатов — кнопка только владельцу бота
         rows[-1].append((T(lang, "set_source"), "src:menu"))
     return kb(rows)
@@ -325,11 +325,31 @@ def describe(sub: Sub) -> str:
               queues=queue_label(lang, qs)) for src, qs in pq.items()))
     else:
         lines.append(T(lang, "d_power_off"))
-    lines.append(T(lang, "d_remind", n=sub.remind) if sub.remind else T(lang, "d_remind_off"))
+    if not sub.remind:
+        lines.append(T(lang, "d_remind_off"))
+    else:
+        lines.append(T(lang, "d_remind" if sub.remind_on != 0 else "d_remind_offonly", n=sub.remind))
     lines.append(T(lang, "d_summary", x=sub.summary) if sub.summary else T(lang, "d_summary_off"))
     lines.append(T(lang, "d_quiet", x=quiet_label(sub.quiet)) if sub.quiet else T(lang, "d_quiet_off"))
+    muted = [typ for typ in alerts.ALERT_TYPES if typ in sub.muted]
+    if muted:
+        lines.append(T(lang, "d_muted", x=", ".join(type_name(typ, lang) for typ in muted)))
     lines.append(T(lang, "d_lang"))
     return "\n".join(lines)
+
+
+def type_name(typ: str, lang: str | None) -> str:
+    """«Загроза артобстрілу» без значка — для списков."""
+    return T(lang, typ).split(" ", 1)[-1]
+
+
+def types_kb(sub: Sub) -> InlineKeyboardMarkup:
+    """Типы тревог: ✅ — уведомлять, 🔕 — не уведомлять; нажатие переключает."""
+    lang, muted = sub.lang, sub.muted
+    rows = [[(("🔕 " if typ in muted else "✅ ") + type_name(typ, lang), f"ty:{typ}")]
+            for typ in alerts.ALERT_TYPES]
+    rows.append([(T(lang, "done_btn"), "ty:done")])
+    return kb(rows)
 
 
 def quiet_label(spec: str) -> str:
@@ -562,34 +582,61 @@ async def power_loop():
         await asyncio.sleep(config.POWER_POLL_SECONDS)
 
 
+def queues_tag(sub: Sub, pairs: list[tuple[str, str]]) -> str:
+    """Подпись к напоминанию сразу для нескольких очередей с одинаковым временем:
+    « (черги 1.1, 3.2)» или « (Київська область, черга 3.2; Чернігівська область, черги 1.1, 2.1)»."""
+    pairs = [(src, q) for src, q in pairs if q]
+    if len(pairs) <= 1:
+        return queue_tag(sub, *pairs[0]) if pairs else ""
+    by_src: dict[str, list[str]] = {}
+    for src, q in pairs:
+        by_src.setdefault(src, []).append(q)
+    if len(sub.powers) <= 1:
+        return T(sub.lang, "tag_queues", q=", ".join(q for _, q in pairs))
+    parts = [T(sub.lang, "ob_queues" if len(qs) > 1 else "ob_queue",
+               oblast=power_oblast(src, sub.lang), q=", ".join(qs)) for src, qs in by_src.items()]
+    return f" ({'; '.join(parts)})"
+
+
+def due_for(sub: Sub, now: datetime) -> list[tuple[str, datetime, list[str], str]]:
+    """Напоминания чата, которые пора слать: [(kind, момент, ключи для sent, подпись очередей)].
+    Очереди с одинаковым моментом и видом события собраны в одно сообщение."""
+    since = (now.date() - timedelta(days=1)).isoformat()
+    per_queue = db.schedules_for(sub, since)
+    many = len(per_queue) > 1
+    groups: dict[tuple[str, datetime], tuple[list[str], list[tuple[str, str]]]] = {}
+    for (src, q), by_day in per_queue.items():
+        if is_static(src):   # довідковий графік діє не щодня — не нагадуємо
+            continue
+        # ключ для очередей главной области — как до нескольких областей,
+        # чтобы после обновления не пришло повторное напоминание
+        qkey = q if src in ("", sub.main_power) else f"{src}:{q}"
+        for key, kind, t in power.due_reminders(by_day, now, sub.remind, sub.remind_on != 0):
+            key = f"{qkey}|{key}" if many else key
+            if db.was_sent(sub.chat_id, key):
+                continue
+            keys, pairs = groups.setdefault((kind, t), ([], []))
+            keys.append(key)
+            pairs.append((src, q))
+    return [(kind, t, keys, queues_tag(sub, pairs) if many else "")
+            for (kind, t), (keys, pairs) in sorted(groups.items(), key=lambda x: (x[0][1], x[0][0]))]
+
+
 async def reminder_loop():
     while True:
         beats["reminder"] = time.monotonic()
         now = datetime.now(TZ)
-        since = (now.date() - timedelta(days=1)).isoformat()
         items = []
         for sub in db.all():
             if not sub.remind:
                 continue
-            per_queue = db.schedules_for(sub, since)
-            many = len(per_queue) > 1
-            for (src, q), by_day in per_queue.items():
-                if is_static(src):   # довідковий графік діє не щодня — не нагадуємо
-                    continue
-                # ключ для очередей главной области — как до нескольких областей,
-                # чтобы после обновления не пришло повторное напоминание
-                qkey = q if src in ("", sub.main_power) else f"{src}:{q}"
-                for key, kind, t in power.due_reminders(by_day, now, sub.remind):
-                    key = f"{qkey}|{key}" if many else key
-                    if db.was_sent(sub.chat_id, key):
-                        continue
-                    left = max(0, round((t - now).total_seconds() / 60))
-                    hhmm = f"{t:%H:%M}"
-                    tag = queue_tag(sub, src, q) if many else ""
-                    text = T(sub.lang, "remind_off_msg" if kind == "off" else "remind_on_msg",
-                             left=left, hhmm=hhmm, tag=tag)
+            for kind, t, keys, tag in due_for(sub, now):
+                left = max(0, round((t - now).total_seconds() / 60))
+                text = T(sub.lang, "remind_off_msg" if kind == "off" else "remind_on_msg",
+                         left=left, hhmm=f"{t:%H:%M}", tag=tag)
+                for key in keys:
                     db.mark_sent(sub.chat_id, key, t.date().isoformat(), commit=False)
-                    items.append((sub.chat_id, text))
+                items.append((sub.chat_id, text))
         db.commit()
         await send_many(items)
         await asyncio.sleep(30)
@@ -633,27 +680,35 @@ async def alerts_loop():
         try:
             current = await fetch_alerts()
             last_alerts, last_alerts_at = current, time.monotonic()
+            closed: dict[str, tuple[float, float, int]] = {}
             try:
-                db.alerts_sync(current, time.time(),
-                               gone_at=float(seen) if first and seen else None)
+                closed = db.alerts_sync(current, time.time(),
+                                        gone_at=float(seen) if first and seen else None)
                 first = False
             except Exception as e:  # noqa: BLE001
                 log.warning("alert log: %s", e)
             if known is not None:
                 new = [current[k] for k in current.keys() - known.keys()]
-                gone = [known[k] for k in known.keys() - current.keys()]
+                gone_keys = known.keys() - current.keys()
+                gone = [known[k] for k in gone_keys]
                 if new or gone:
                     log.info("alerts: +%s -%s", [a["location_title"] for a in new],
                              [a["location_title"] for a in gone])
                     items = []
                     for sub in db.all():
                         many = len(sub.oblasts) > 1
+                        muted = sub.muted
                         for a in new:
-                            if alerts.matches(a, sub.oblast, sub.raion):
+                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
                                 items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
-                        for a in gone:
-                            if alerts.matches(a, sub.oblast, sub.raion):
-                                items.append((sub.chat_id, alerts.fmt_clear(a, many, sub.lang)))
+                        for k in gone_keys:
+                            a = known[k]
+                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
+                                text = alerts.fmt_clear(a, many, sub.lang)
+                                if k in closed:   # длительность и номер за сутки из alert_log
+                                    start, end, nth = closed[k]
+                                    text += "\n" + digest.clear_took(end - start, nth, sub.lang)
+                                items.append((sub.chat_id, text))
                     # рассылка идёт в фоне, опрос тревог не ждёт её окончания;
                     # пачки уходят по очереди, так что «відбій» не обгонит тревогу
                     t = asyncio.create_task(_send_alerts(items))
@@ -791,12 +846,51 @@ async def send_map(chat_id: int, sub: Sub | None, topic: int | None = None):
     text = alertmap.caption(states, mine, lang, now.strftime("%H:%M"))
     text += "\n" + T(lang, "source_line", source=alerts.source_name(None, lang))
     await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_map.png"), caption=text[:1024],
-                         message_thread_id=topic)
+                         message_thread_id=topic, reply_markup=kb([[(T(lang, "hist_btn"), "map:24")]]))
+
+
+async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = None):
+    """Карта за последние сутки из журнала alert_log: цвет — сколько часов была тревога."""
+    lang = sub.lang if sub else None
+    now = datetime.now(TZ)
+    start = now - timedelta(days=1)
+    since, until = start.timestamp(), now.timestamp()
+    period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
+    rows = db.alert_rows(since)
+    mine = sub.oblasts if sub else []
+    log_since = db.alert_log_since()
+    log_from = ""
+    if log_since is None or log_since > since:
+        log_from = f"{datetime.fromtimestamp(log_since or until, TZ):%d.%m %H:%M}"
+    try:
+        hist = await asyncio.to_thread(alertmap.history, rows, since, until)
+        png = await asyncio.to_thread(alertmap.render_history, hist, mine, lang, period)
+    except Exception as e:  # noqa: BLE001
+        log.exception("карта тревог за сутки")
+        return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
+                                      message_thread_id=topic)
+    text = alertmap.history_caption(rows, since, until, mine, sub.raion if sub else None,
+                                    lang, period, log_from)
+    await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_24h.png"), caption=text[:1024],
+                         message_thread_id=topic, reply_markup=kb([[(T(lang, "map_now_btn"), "map")]]))
 
 
 @dp.message(Command("map"))
-async def cmd_map(m: Message):
+async def cmd_map(m: Message, command: CommandObject):
+    if (command.args or "").strip():     # /map 24, /map доба — карта за сутки
+        return await send_history_map(m.chat.id, db.get(m.chat.id), topic_of(m))
     await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
+
+
+@dp.message(Command("map24"))
+async def cmd_map24(m: Message):
+    await send_history_map(m.chat.id, db.get(m.chat.id), topic_of(m))
+
+
+@dp.callback_query(F.data == "map:24")
+async def cb_map24(c: CallbackQuery):
+    await c.answer()
+    await send_history_map(c.message.chat.id, db.get(c.message.chat.id), topic_of(c.message))
 
 
 @dp.callback_query(F.data == "map")
@@ -1065,13 +1159,13 @@ async def cb_set(c: CallbackQuery):
     elif c.data == "set:lg":
         await c.message.edit_text(T(None, "lang_pick"), reply_markup=lang_kb("s"))
     elif c.data == "set:rm":
-        btns = [(T(lang, "off_btn") if n == 0 else T(lang, "remind_min", n=n), f"rm:{n}")
-                for n in REMIND_CHOICES]
-        await c.message.edit_text(T(lang, "remind_now", n=sub.remind), reply_markup=kb([btns]))
+        await c.message.edit_text(remind_prompt(sub), reply_markup=remind_kb(sub))
     elif c.data == "set:sm":
         await c.message.edit_text(summary_prompt(sub), reply_markup=summary_kb(lang))
     elif c.data == "set:qt":
         await c.message.edit_text(quiet_prompt(sub), reply_markup=quiet_kb(lang))
+    elif c.data == "set:ty":
+        await c.message.edit_text(T(lang, "types_prompt"), reply_markup=types_kb(sub))
     else:
         text, markup = power_entry(sub)
         await c.message.edit_text(text, reply_markup=markup)
@@ -1106,10 +1200,36 @@ async def show_settings(c: CallbackQuery) -> Sub | None:
     return sub
 
 
+def remind_prompt(sub: Sub) -> str:
+    lang = sub.lang
+    now = T(lang, "remind_now", n=sub.remind) if sub.remind else T(lang, "remind_now_off")
+    return now + "\n" + T(lang, "remind_ask")
+
+
+def remind_kb(sub: Sub) -> InlineKeyboardMarkup:
+    lang = sub.lang
+    rows = [[(("✅ " if n == sub.remind else "") +
+              (T(lang, "off_btn") if n == 0 else T(lang, "remind_min", n=n)), f"rm:{n}") for n in row]
+            for row in REMIND_CHOICES]
+    rows.append([(T(lang, "remind_on_yes" if sub.remind_on != 0 else "remind_on_no"), "rm:on")])
+    return kb(rows)
+
+
 @dp.callback_query(F.data.startswith("rm:"))
 async def cb_remind(c: CallbackQuery):
     if not await cb_guard(c):
         return
+    if c.data == "rm:on":   # «і про включення світла»: вкл/выкл, остаёмся в этом же меню
+        sub = db.get(c.message.chat.id)
+        if not sub:
+            return await c.answer(T(None, "need_start"), show_alert=True)
+        db.update(c.message.chat.id, remind_on=0 if sub.remind_on != 0 else 1)
+        sub = db.get(c.message.chat.id)
+        try:
+            await c.message.edit_text(remind_prompt(sub), reply_markup=remind_kb(sub))
+        except TelegramBadRequest:
+            pass
+        return await c.answer(T(sub.lang, "remind_on_cb" if sub.remind_on else "remind_off_cb"))
     n = int(c.data[3:])
     db.update(c.message.chat.id, remind=n)
     sub = await show_settings(c)
@@ -1133,6 +1253,30 @@ async def cb_summary_quiet(c: CallbackQuery):
         note = T(lang, "quiet_cb", x=quiet_label(value)) if value else T(lang, "quiet_cb_off")
     if await show_settings(c):
         await c.answer(note)
+
+
+@dp.callback_query(F.data.startswith("ty:"))
+async def cb_types(c: CallbackQuery):
+    if not await cb_guard(c):
+        return
+    sub = db.get(c.message.chat.id)
+    if not sub:
+        return await c.answer(T(None, "need_start"), show_alert=True)
+    typ = c.data[3:]
+    if typ == "done":
+        await show_settings(c)
+        return await c.answer()
+    if typ not in alerts.ALERT_TYPES:
+        return await c.answer()
+    muted = sub.muted ^ {typ}
+    value = ",".join(t for t in alerts.ALERT_TYPES if t in muted) or None
+    db.update(sub.chat_id, mute=value)
+    sub.mute = value
+    try:
+        await c.message.edit_reply_markup(reply_markup=types_kb(sub))
+    except TelegramBadRequest:   # кнопки не изменились (двойное нажатие)
+        pass
+    await c.answer(T(sub.lang, "type_off" if typ in muted else "type_on", x=type_name(typ, sub.lang)))
 
 
 # ---------- выбор районов и громад кнопками ----------
@@ -1525,7 +1669,7 @@ def next_broadcast(now: datetime) -> tuple[int, datetime | None]:
     for sub in subs:
         cands = [health.next_summary(sub.summary, now)]
         if sub.remind:
-            cands += [health.next_reminder(by_day, now, sub.remind)
+            cands += [health.next_reminder(by_day, now, sub.remind, sub.remind_on != 0)
                       for (src, _), by_day in db.schedules_for(sub, since).items() if not is_static(src)]
         for t in cands:
             if t and (best is None or t < best):
@@ -1659,6 +1803,47 @@ async def heartbeat_loop():
         await asyncio.sleep(config.HEALTHCHECK_INTERVAL)
 
 
+_fallback_since: float | None = None   # с какого момента тревоги идут с запасного источника
+
+
+def selfcheck_data(now: float | None = None, mono: float | None = None) -> dict:
+    """Снимок для внешнего мониторинга (data/health.json) — из того же, что /ping, без запросов."""
+    global _fallback_since
+    mono = time.monotonic() if mono is None else mono
+    chain = config.ALERTS_CHAIN
+    if alerts.current_source() == chain[0]:
+        _fallback_since = None
+    elif _fallback_since is None:
+        _fallback_since = mono
+    errs = {alerts.source_name(s): p.err for s, p in alerts.probes.items() if not p.ok and p.err}
+    used = db.used_sources() & POWER_SOURCES.keys()
+    return selfcheck.build(
+        time.time() if now is None else now, stuck_loops(mono),
+        mono - (last_alerts_at or STARTED), alerts.poll_seconds(),
+        alerts.source_name(), alerts.source_name(chain[0]), errs,
+        {POWER_SOURCES[s][0]: power_problem.get(s) for s in used},
+        mono - _fallback_since if _fallback_since is not None else 0)
+
+
+async def selfcheck_loop():
+    """Пишет data/health.json для HEALTHCHECK контейнера (его читает Monitor-bot).
+    Перестал писать — файл стареет, и healthcheck сам считает бота зависшим."""
+    was = None
+    while True:
+        try:
+            data = selfcheck_data()
+            await asyncio.to_thread(selfcheck.write, data)
+            if data["problems"] != was:
+                if data["problems"]:
+                    log.warning("selfcheck: %s", "; ".join(data["problems"]))
+                elif was:
+                    log.info("selfcheck: ok")
+                was = data["problems"]
+        except Exception as e:  # noqa: BLE001
+            log.warning("selfcheck: %s", alerts.err_text(e))
+        await asyncio.sleep(selfcheck.WRITE_EVERY)
+
+
 # ---------- запуск ----------
 async def supervise(loop_fn):
     """Перезапускает фоновый цикл после неожиданной ошибки. Без этого задача
@@ -1676,7 +1861,7 @@ async def supervise(loop_fn):
             await asyncio.sleep(30)
 
 
-COMMANDS = ("start", "status", "map", "svet", "stats", "settings", "lang", "ping", "help")
+COMMANDS = ("start", "status", "map", "map24", "svet", "stats", "settings", "lang", "ping", "help")
 
 
 async def set_commands():
@@ -1701,7 +1886,7 @@ async def main():
     bot = Bot(config.BOT_TOKEN)
     http = aiohttp.ClientSession()
     await set_commands()
-    loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop]
+    loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop, selfcheck_loop]
     tasks = [asyncio.create_task(supervise(f)) for f in loops]
     try:
         await dp.start_polling(bot)

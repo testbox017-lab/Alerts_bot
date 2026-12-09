@@ -1,6 +1,6 @@
 import asyncio
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -151,3 +151,19 @@ def test_summary_text_and_quiet_send(monkeypatch):
     asyncio.run(main.send(5, "✅ Відбій: x"))
     asyncio.run(main.send(5, main.Loud("🚨 Повітряна тривога: x")))
     assert sent == [("✅ Відбій: x", True), ("🚨 Повітряна тривога: x", False)]
+
+
+def test_clear_took_duration_and_nth():
+    db = DB(":memory:")
+    a = alert(CH, CH)
+    day = datetime(2026, 12, 4, tzinfo=TZ)
+    ts = lambda h, m=0: (day + timedelta(hours=h, minutes=m)).timestamp()   # noqa: E731
+    db.alerts_sync({"k": a}, ts(-1))                    # вчерашняя — не считается
+    assert db.alerts_sync({}, ts(-1, 30)) == {"k": (ts(-1), ts(-1, 30), 1)}
+    db.alerts_sync({"k": a}, ts(2))
+    assert db.alerts_sync({}, ts(3, 20)) == {"k": (ts(2), ts(3, 20), 1)}
+    db.alerts_sync({"k": a, "other": a}, ts(5))
+    closed = db.alerts_sync({"other": a}, ts(5, 40))
+    assert closed == {"k": (ts(5), ts(5, 40), 2)}       # другая локация не мешает
+    assert digest.clear_took(ts(3, 20) - ts(2), 1) == "⏱ Тривала 1 год 20 хв · тривога №1 за добу"
+    assert digest.clear_took(20, 2, "ru") == "⏱ Длилась 1 мин · тревога №2 за сутки"
