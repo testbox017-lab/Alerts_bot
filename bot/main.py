@@ -614,12 +614,12 @@ def due_for(sub: Sub, now: datetime) -> list[tuple[str, datetime, list[str], str
     """Напоминания чата, которые пора слать: [(kind, момент, ключи для sent, подпись очередей)].
     Очереди с одинаковым моментом и видом события собраны в одно сообщение."""
     since = (now.date() - timedelta(days=1)).isoformat()
-    per_queue = db.schedules_for(sub, since)
+    # довідковий графік (Херсон) діє не щодня — по нему не напоминаем и не считаем его
+    # очередью: иначе с ним одна настоящая очередь получала подпись и другой ключ sent
+    per_queue = {k: v for k, v in db.schedules_for(sub, since).items() if not is_static(k[0])}
     many = len(per_queue) > 1
     groups: dict[tuple[str, datetime], tuple[list[str], list[tuple[str, str]]]] = {}
     for (src, q), by_day in per_queue.items():
-        if is_static(src):   # довідковий графік діє не щодня — не нагадуємо
-            continue
         # ключ для очередей главной области — как до нескольких областей,
         # чтобы после обновления не пришло повторное напоминание
         qkey = q if src in ("", sub.main_power) else f"{src}:{q}"
@@ -887,9 +887,12 @@ async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = No
                          message_thread_id=topic, reply_markup=kb([[(T(lang, "map_now_btn"), "map")]]))
 
 
+MAP24_ARGS = {"24", "24h", "24г", "доба", "добу", "сутки", "day"}
+
+
 @dp.message(Command("map"))
 async def cmd_map(m: Message, command: CommandObject):
-    if (command.args or "").strip():     # /map 24, /map доба — карта за сутки
+    if (command.args or "").strip().lower() in MAP24_ARGS:     # /map 24, /map доба — карта за сутки
         return await send_history_map(m.chat.id, db.get(m.chat.id), topic_of(m))
     await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
 
@@ -1135,7 +1138,8 @@ async def cmd_svet(m: Message, command: CommandObject):
         return
     if args[0] == "clear":
         db.override_clear(m.chat.id)
-        return await reply(m, T(sub.lang, "manual_cleared") + "\n" + schedule_text(sub))
+        return await reply(m, T(sub.lang, "manual_cleared") + "\n" + schedule_text(sub),
+                           reply_markup=svet_kb(sub))
     day = datetime.now(TZ).date()
     if args[0].lower() in ("zavtra", "завтра"):
         day += timedelta(days=1)
