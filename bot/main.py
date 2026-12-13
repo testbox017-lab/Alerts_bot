@@ -1828,7 +1828,69 @@ async def check_text(lang: str | None) -> str:
 
 
 def check_kb(lang: str | None) -> InlineKeyboardMarkup:
-    return kb([[(T(lang, "hc_again"), "hc:again")]])
+    return kb([[(T(lang, "hc_again"), "hc:again")], [(T(lang, "test_btn"), "nt:run")]])
+
+
+# ---------- тестовое уведомление ----------
+TEST_DELAY = 10      # секунд до теста: успеть свернуть Telegram (в открытом чате звука нет)
+TEST_EVERY = 60      # не чаще раза в минуту на чат
+_test_at: dict[int, float] = {}
+
+
+def test_text(sub: Sub | None, now: datetime) -> str:
+    lang = sub.lang if sub else None
+    lines = [T(lang, "test_msg")]
+    if sub and sub.quiet:
+        key = "test_quiet_now" if digest.in_quiet(sub.quiet, now) else "test_quiet"
+        lines.append(T(lang, key, x=quiet_label(sub.quiet)))
+    if sub and not sub.oblasts:
+        lines.append(T(lang, "test_no_oblast"))
+    if sub and sub.muted:
+        lines.append(T(lang, "d_muted", x=", ".join(type_name(t, lang) for t in alerts.ALERT_TYPES
+                                                     if t in sub.muted)))
+    return "\n\n".join(lines)
+
+
+def test_allowed(chat_id: int, mono: float | None = None) -> bool:
+    mono = time.monotonic() if mono is None else mono
+    if mono - _test_at.get(chat_id, -TEST_EVERY) < TEST_EVERY:
+        return False
+    _test_at[chat_id] = mono
+    return True
+
+
+async def send_test(chat_id: int, topic: int | None):
+    """Через TEST_DELAY с — сообщение со звуком (как начало тревоги, даже в тихие часы)."""
+    await asyncio.sleep(TEST_DELAY)
+    try:
+        await bot.send_message(chat_id, test_text(db.get(chat_id), datetime.now(TZ)),
+                               message_thread_id=topic, disable_notification=False)
+    except Exception as e:  # noqa: BLE001
+        log.warning("test notification to %s: %s", chat_id, e)
+
+
+def start_test(chat_id: int, topic: int | None):
+    t = asyncio.create_task(send_test(chat_id, topic))
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+
+
+@dp.message(Command("test"))
+async def cmd_test(m: Message):
+    lang = lang_of(m.chat.id)
+    if not test_allowed(m.chat.id):
+        return await reply(m, T(lang, "test_busy"))
+    await reply(m, T(lang, "test_wait", n=TEST_DELAY))
+    start_test(m.chat.id, topic_of(m))
+
+
+@dp.callback_query(F.data == "nt:run")
+async def cb_test(c: CallbackQuery):
+    lang = lang_of(c.message.chat.id)
+    if not test_allowed(c.message.chat.id):
+        return await c.answer(T(lang, "test_busy"), show_alert=True)
+    await c.answer(T(lang, "test_cb", n=TEST_DELAY), show_alert=True)
+    start_test(c.message.chat.id, topic_of(c.message))
 
 
 @dp.message(Command("ping"))
