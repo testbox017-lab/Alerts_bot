@@ -63,6 +63,17 @@ def test_different_times_and_oblasts(monkeypatch):
     assert "4.1" in res[1][3] and "3.2" not in res[1][3]
 
 
+def test_static_kherson_not_counted_as_queue(monkeypatch):
+    """Довідковий Херсон рядом с одной настоящей очередью: напоминание как у одной очереди —
+    без подписи и с прежним ключом sent (иначе после добавления Херсона пришёл бы повтор)."""
+    iv = [["10:00", "12:00"]]
+    db = make_db(monkeypatch, {"chernihiv": ["1.1"], "kherson": ["1.1"]},
+                 {("chernihiv", "1.1"): iv, ("kherson", "1.1"): iv})
+    now = datetime(2026, 12, 4, 9, 31, tzinfo=TZ)
+    [(kind, t, keys, tag)] = main.due_for(db.get(5), now)
+    assert kind == "off" and tag == "" and keys == [f"off|{t.isoformat()}"]
+
+
 def test_remind_on_toggle(monkeypatch):
     db = make_db(monkeypatch, {"chernihiv": ["1.1"]}, {})
     answers, edits = [], []
