@@ -33,7 +33,7 @@ bot/
   selfcheck.py    состояние для мониторинга: data/health.json + HEALTHCHECK контейнера (python -m bot.selfcheck)
   health.py       проверка связи /ping: замеры запросов (Probe), статусы 🟢🟡🔴, текст отчёта
   backup.py       ежедневная копия базы в data/backups + файл владельцу в Telegram, /backup
-  db.py           SQLite: subs, overrides (ручные графики /svet), sched (кэш), settings, sent, alert_log (журнал тревог)
+  db.py           SQLite: subs, overrides (ручные графики /svet), sched (кэш), settings, sent, alert_log (журнал тревог), power_log (часы без света по дням)
 tests/            pytest, без сети
 tools/make_map_data.py контуры областей для карты из Natural Earth admin-1
 tools/loadtest.py нагрузочный тест с фейковым Bot API на 127.0.0.1
@@ -48,7 +48,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 176 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 180 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
@@ -116,6 +116,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - відбій с длительностью тревоги и номером за сутки (`DB.alerts_sync` возвращает закрытые тревоги, `digest.clear_took`, текст `clear_took`).
 - предупреждение перед отключением: выбор 5–120 мин кнопками, переключатель «перед включением тоже» (`subs.remind_on`, 0 — только отключения), очереди с одинаковым временем — одним сообщением (`main.due_for`, `queues_tag`); ключи `sent` по очередям прежние.
 - отключение типов тревог: ⚙️ → 🏷 Типи тривог (`set:ty`, `ty:<тип>`), столбец `subs.mute`, `alerts.is_muted`; выключенный тип не шлёт ни начало, ни відбій.
+- итоги недели (2026-12-13): по понедельникам в утренней сводке (`main.week_text`) и на вкладке «7 днів» в `/stats` — тревоги за 7 дней и часы без света по графику у очередей. Часы — из таблицы `power_log` (источник, очередь, день, минуты): `power_loop` после загрузки пишет вчера и сегодня (`main.log_power`), хранится `POWER_LOG_DAYS`=60 дней. Только график источника, без ручных `/svet`; Херсон-справка не считается.
 - Херсон: постоянный ГПВ Херсонобленерго как справка (`static:kherson`), без напоминаний.
 - проверка кода (2026-12-13): Херсон-справка не считается второй очередью в напоминаниях, `/svet clear` оставляет кнопки, `/map <текст>` — карта за сутки только для `24`/`доба`/`сутки`.
 

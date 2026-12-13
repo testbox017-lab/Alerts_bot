@@ -289,6 +289,12 @@ def to_dt(day: str, hhmm: str) -> datetime:
     return datetime.combine(d, time(h, mi), TZ)
 
 
+def outage_minutes(intervals: list[Interval]) -> int:
+    """Сколько минут без света за день по интервалам графика (пересечения не двоятся)."""
+    day = "2000-01-01"
+    return round(sum((e - s).total_seconds() for s, e in outage_periods({day: intervals})) / 60)
+
+
 def outage_periods(by_day: dict[str, list[Interval]]) -> list[tuple[datetime, datetime]]:
     """Склеивает интервалы всех дней в непрерывные отрезки (23:00–24:00 + 00:00–02:00)."""
     spans = sorted((to_dt(d, a), to_dt(d, b)) for d, iv in by_day.items() for a, b in iv)
