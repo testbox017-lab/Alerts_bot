@@ -280,6 +280,14 @@ def _short(name: str, lang: str | None) -> str:
 
 def render(states: dict[str, str], mine=(), lang: str | None = None,
            areas=frozenset(), loose=None, approx=frozenset(), when: str = "") -> bytes:
+    buf = io.BytesIO()
+    render_image(states, mine, lang, areas, loose, approx, when).save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def render_image(states: dict[str, str], mine=(), lang: str | None = None,
+                 areas=frozenset(), loose=None, approx=frozenset(), when: str = "",
+                 title_key: str = "map_asof", ss: int = SS):
     """PNG карты с легендой. states, areas, loose, approx — из analyze() (без
     areas/loose области с тревогой в части закрашиваются целиком), mine — области
     чата (обводка), when — дата и время снимка («03.12.2026 09:08»), в левом верхнем углу."""
@@ -299,8 +307,55 @@ def render(states: dict[str, str], mine=(), lang: str | None = None,
     if approx or loose:
         rows.append((PART_LIGHT, "map_lg_approx"))
     rows.append((NONE, "map_lg_none"))
-    title = i18n.t(lang, "map_asof", time=when) if when else ""
-    return _draw(fills, hfills, mine, lang, [(c, i18n.t(lang, k)) for c, k in rows], title)
+    title = i18n.t(lang, title_key, time=when) if when else ""
+    return _image(fills, hfills, mine, lang, [(c, i18n.t(lang, k)) for c, k in rows], title, ss)
+
+
+# ---------- анимация за сутки (GIF) ----------
+GIF_STEP = 3600        # кадр — раз в час
+GIF_FRAME_MS = 600
+GIF_LAST_MS = 2500     # последний кадр (сейчас) — дольше
+GIF_WIDTH = 800        # уменьшаем: файл меньше, в Telegram всё равно смотрят на телефоне
+
+
+def frame_times(since: float, until: float, step: int = GIF_STEP) -> list[float]:
+    """Моменты кадров: каждый час с начала суток (по ровным часам) и последний — сейчас."""
+    t = (since // step + 1) * step
+    out = []
+    while t < until:
+        out.append(t)
+        t += step
+    return out + [until]
+
+
+def active_at(rows, t: float) -> list[dict]:
+    """Тревоги, шедшие в момент t, по журналу (тревога, начало, конец или None)."""
+    return [a for a, s, e in rows if s <= t and (e is None or e > t)]
+
+
+def animate(rows, since: float, until: float, mine=(), lang: str | None = None,
+            label=lambda t: "", step: int = GIF_STEP) -> bytes:
+    """GIF: карта тревог по часам за [since, until]; label(t) — время кадра в заголовке."""
+    from PIL import Image, ImageDraw
+    images = []
+    for t in frame_times(since, until, step):
+        p = analyze(active_at(rows, t))
+        img = render_image(p.states, mine, lang, p.areas, p.loose, p.approx, label(t),
+                           title_key="gif_asof", ss=1)
+        h = round(img.height * GIF_WIDTH / img.width)
+        images.append(img.resize((GIF_WIDTH, h), Image.LANCZOS))
+    # одна палитра на все кадры, в которой точно есть цвета легенды: иначе адаптивная
+    # палитра кадра сливает жёлтый «район» с красным, а цвета мигают от кадра к кадру
+    ref = images[-1].copy()
+    d = ImageDraw.Draw(ref)
+    for i, c in enumerate((WHOLE, PART, PART_LIGHT, NONE, BG, BORDER, TEXT, MINE, TEXT_ON_RED)):
+        d.rectangle((i * 80, 0, i * 80 + 79, 79), fill=c)
+    pal = ref.quantize(128)
+    frames = [im.quantize(palette=pal, dither=Image.Dither.NONE) for im in images]
+    buf = io.BytesIO()
+    durations = [GIF_FRAME_MS] * (len(frames) - 1) + [GIF_LAST_MS]
+    frames[0].save(buf, "GIF", save_all=True, append_images=frames[1:], duration=durations, loop=0)
+    return buf.getvalue()
 
 
 def _dark(c) -> bool:
@@ -308,9 +363,18 @@ def _dark(c) -> bool:
 
 
 def _draw(fills: dict, hfills, mine, lang: str | None, legend: list, title: str) -> bytes:
+    """Нарисовать карту в PNG (см. _image)."""
+    buf = io.BytesIO()
+    _image(fills, hfills, mine, lang, legend, title).save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+def _image(fills: dict, hfills, mine, lang: str | None, legend: list, title: str, ss: int = SS):
     """Нарисовать карту: fills — цвет области, hfills — [(громада, цвет)] поверх,
-    legend — [(цвет, текст)], title — заголовок в левом верхнем углу."""
+    legend — [(цвет, текст)], title — заголовок в левом верхнем углу. -> PIL.Image.
+    ss — во сколько раз крупнее рисовать перед уменьшением (сглаживание)."""
     from PIL import Image, ImageDraw
+    SS = ss  # noqa: N806  для анимации рисуем без увеличения (быстрее)
 
     g = geometry()
     w, h = g["width"] + 2 * PAD, g["height"] + 2 * PAD
@@ -357,19 +421,17 @@ def _draw(fills: dict, hfills, mine, lang: str | None, legend: list, title: str)
         rows = list(legend)
         if mine:
             rows.append((None, i18n.t(lang, "map_lg_mine")))
-        _legend(d, h * SS, rows)
+        _legend(d, h * SS, rows, SS)
     bold = _font(15 * SS, BOLD + FONTS)
     if title and bold:
         d.text((PAD * SS, PAD * SS), title, font=bold, fill=TEXT, anchor="lt")
 
-    img = img.resize((w, h), Image.LANCZOS)
-    buf = io.BytesIO()
-    img.save(buf, "PNG", optimize=True)
-    return buf.getvalue()
+    return img.resize((w, h), Image.LANCZOS) if SS > 1 else img
 
 
-def _legend(d, bottom: int, rows: list):
+def _legend(d, bottom: int, rows: list, ss: int = SS):
     """Легенда в левом нижнем углу (там море и пусто): [(цвет или None — синяя рамка, текст)]."""
+    SS = ss  # noqa: N806
     font = _font(12 * SS)
     box, gap, row = 14 * SS, 7 * SS, 21 * SS
     x = PAD * SS
