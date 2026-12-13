@@ -489,7 +489,7 @@ def history_caption(rows, since: float, until: float, mine=(), raion: str | None
     if mine:
         lines.append("")
         lines.append(i18n.t(lang, "hist_mine"))
-        lines += digest.stats_lines(rows, list(mine), raion, since, until, lang)
+        lines += digest.stats_lines(rows, list(mine), raion, since, until, lang, by_type=True)
     if log_from:
         lines.append("")
         lines.append(i18n.t(lang, "stats_since", x=log_from))

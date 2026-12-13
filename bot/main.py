@@ -861,14 +861,37 @@ async def send_map(chat_id: int, sub: Sub | None, topic: int | None = None):
                          message_thread_id=topic, reply_markup=kb([[(T(lang, "hist_btn"), "map:24")]]))
 
 
-async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = None):
-    """Карта за последние сутки из журнала alert_log: цвет — сколько часов была тревога."""
+def history_kb(types: list[str], typ: str | None, lang: str | None) -> InlineKeyboardMarkup:
+    """Под картой за сутки: только один тип угрозы (если за сутки их было больше одного)."""
+    rows = []
+    if len(types) > 1 or typ:
+        btns = [(T(lang, "hist_type_btn", x=T(lang, t)), f"map:24:{t}") for t in types if t != typ]
+        if typ:
+            btns.append((T(lang, "hist_all_btn"), "map:24"))
+        rows += chunk(btns, 1)
+    rows.append([(T(lang, "map_now_btn"), "map")])
+    return kb(rows)
+
+
+async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = None,
+                           typ: str | None = None):
+    """Карта за последние сутки из журнала alert_log: цвет — сколько часов была тревога.
+    typ — только этот тип угрозы (кнопки под картой)."""
     lang = sub.lang if sub else None
     now = datetime.now(TZ)
     start = now - timedelta(days=1)
     since, until = start.timestamp(), now.timestamp()
     period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
     rows = db.alert_rows(since)
+    types = [t for t in alerts.ALERT_TYPES
+             if any(a.get("alert_type") == t and (e is None or e > since) for a, _, e in rows)]
+    img_period = period
+    if typ in alerts.ALERT_TYPES:
+        rows = [r for r in rows if r[0].get("alert_type") == typ]
+        img_period = f"{type_name(typ, lang)} · {period}"   # на картинке шрифт без эмодзи
+        period = f"{T(lang, typ)} · {period}"
+    else:
+        typ = None
     mine = sub.oblasts if sub else []
     log_since = db.alert_log_since()
     log_from = ""
@@ -876,7 +899,7 @@ async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = No
         log_from = f"{datetime.fromtimestamp(log_since or until, TZ):%d.%m %H:%M}"
     try:
         hist = await asyncio.to_thread(alertmap.history, rows, since, until)
-        png = await asyncio.to_thread(alertmap.render_history, hist, mine, lang, period)
+        png = await asyncio.to_thread(alertmap.render_history, hist, mine, lang, img_period)
     except Exception as e:  # noqa: BLE001
         log.exception("карта тревог за сутки")
         return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
@@ -884,7 +907,7 @@ async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = No
     text = alertmap.history_caption(rows, since, until, mine, sub.raion if sub else None,
                                     lang, period, log_from)
     await bot.send_photo(chat_id, BufferedInputFile(png, "alerts_24h.png"), caption=text[:1024],
-                         message_thread_id=topic, reply_markup=kb([[(T(lang, "map_now_btn"), "map")]]))
+                         message_thread_id=topic, reply_markup=history_kb(types, typ, lang))
 
 
 MAP24_ARGS = {"24", "24h", "24г", "доба", "добу", "сутки", "day"}
@@ -907,10 +930,11 @@ async def btn_map(m: Message):
     await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
 
 
-@dp.callback_query(F.data == "map:24")
+@dp.callback_query(F.data.startswith("map:24"))
 async def cb_map24(c: CallbackQuery):
     await c.answer()
-    await send_history_map(c.message.chat.id, db.get(c.message.chat.id), topic_of(c.message))
+    typ = c.data[7:] or None          # map:24:artillery_shelling — только этот тип
+    await send_history_map(c.message.chat.id, db.get(c.message.chat.id), topic_of(c.message), typ)
 
 
 @dp.callback_query(F.data == "map")
