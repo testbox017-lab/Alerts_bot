@@ -103,7 +103,9 @@ def count_word(n: int, lang: str | None = None) -> str:
 
 
 def stats_lines(rows: list[Row], oblasts: list[str], raion: str | None,
-                since: float, until: float, lang: str | None = None) -> list[str]:
+                since: float, until: float, lang: str | None = None,
+                by_type: bool = False) -> list[str]:
+    """Строка на область; by_type — под ней по строке на тип угрозы, если типов было больше одного."""
     lines = []
     for ob in oblasts:
         n, sec = oblast_stats(rows, ob, raion, since, until)
@@ -111,6 +113,16 @@ def stats_lines(rows: list[Row], oblasts: list[str], raion: str | None,
         lines.append(i18n.t(lang, "stat_line", name=name, n=n, word=count_word(n, lang),
                             dur=fmt_duration(sec, lang))
                      if n else i18n.t(lang, "stat_none", name=name))
+        if by_type and n:
+            per = []
+            for typ in alerts.ALERT_TYPES:
+                tn, tsec = oblast_stats([r for r in rows if r[0].get("alert_type") == typ],
+                                        ob, raion, since, until)
+                if tn:
+                    per.append(i18n.t(lang, "stat_type", x=i18n.t(lang, typ), n=tn,
+                                      word=count_word(tn, lang), dur=fmt_duration(tsec, lang)))
+            if len(per) > 1:
+                lines += per
     return lines
 
 
@@ -125,7 +137,8 @@ def stats_text(rows: list[Row], oblasts: list[str], raion: str | None,
         title = i18n.t(lang, "stats_days", n=days)
     since = start.timestamp()
     text = title + ("\n" + i18n.t(lang, "stats_raion") if raion else "")
-    text += "\n\n" + "\n".join(stats_lines(rows, oblasts, raion, since, now.timestamp(), lang))
+    text += "\n\n" + "\n".join(stats_lines(rows, oblasts, raion, since, now.timestamp(), lang,
+                                          by_type=True))
     if since_log is None or since_log > since:
         first = datetime.fromtimestamp(since_log, now.tzinfo) if since_log else now
         text += "\n\n" + i18n.t(lang, "stats_since", x=f"{first:%d.%m %H:%M}")
