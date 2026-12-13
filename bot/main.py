@@ -677,6 +677,49 @@ async def current_alerts() -> dict[str, dict]:
 RESUME_SECONDS = 600
 
 
+def marks_since() -> float:
+    """С какого момента бот отмечает, о каких тревогах сообщил чату. Тревоги, начавшиеся
+    раньше (до обновления), закрываются по-старому — иначе их відбій не пришёл бы никому."""
+    v = db.setting("alert_marks_since")
+    if not v:
+        v = str(time.time())
+        db.set_setting("alert_marks_since", v)
+    return float(v)
+
+
+def alert_items(subs, current: dict, new_keys, known: dict, gone_keys,
+                closed: dict[str, tuple[float, float, int]]) -> list[tuple[int, str]]:
+    """Сообщения о новых тревогах и відбоях для всех чатов. О начале тревоги чату ставится
+    отметка al|<ключ>, и відбій приходит только при ней: если тип тревоги включили, область
+    или район добавили, пока тревога шла, «відбій» без «тривоги» не придёт."""
+    since = marks_since()
+    day = today()
+    items = []
+    for sub in subs:
+        many = len(sub.oblasts) > 1
+        muted = sub.muted
+        for k in new_keys:
+            a = current[k]
+            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
+                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
+                db.mark_sent(sub.chat_id, "al|" + k, day, commit=False)
+        for k in gone_keys:
+            a = known[k]
+            if not alerts.matches(a, sub.oblast, sub.raion) or alerts.is_muted(a, muted):
+                continue
+            start = closed[k][0] if k in closed else None
+            if (start is None or start >= since) and not db.was_sent(sub.chat_id, "al|" + k):
+                continue   # о начале этой тревоги чат не знал
+            text = alerts.fmt_clear(a, many, sub.lang)
+            if k in closed:   # длительность и номер за сутки из alert_log
+                s, end, nth = closed[k]
+                text += "\n" + digest.clear_took(end - s, nth, sub.lang)
+            items.append((sub.chat_id, text))
+    db.alert_marks_drop(gone_keys)
+    db.commit()
+    return items
+
+
 async def alerts_loop():
     global last_alerts, last_alerts_at
     known: dict[str, dict] | None = None
@@ -687,6 +730,7 @@ async def alerts_loop():
     except Exception as e:  # noqa: BLE001
         log.warning("alert log resume: %s", e)
     first = True
+    marks_since()   # запомнить момент обновления до первой тревоги
     while True:
         beats["alerts"] = time.monotonic()
         try:
@@ -699,28 +743,15 @@ async def alerts_loop():
                 first = False
             except Exception as e:  # noqa: BLE001
                 log.warning("alert log: %s", e)
-            if known is not None:
-                new = [current[k] for k in current.keys() - known.keys()]
+            if known is None:
+                db.alert_marks_prune(current)   # после долгого простоя — старые отметки не нужны
+            else:
+                new_keys = current.keys() - known.keys()
                 gone_keys = known.keys() - current.keys()
-                gone = [known[k] for k in gone_keys]
-                if new or gone:
-                    log.info("alerts: +%s -%s", [a["location_title"] for a in new],
-                             [a["location_title"] for a in gone])
-                    items = []
-                    for sub in db.all():
-                        many = len(sub.oblasts) > 1
-                        muted = sub.muted
-                        for a in new:
-                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
-                                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
-                        for k in gone_keys:
-                            a = known[k]
-                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
-                                text = alerts.fmt_clear(a, many, sub.lang)
-                                if k in closed:   # длительность и номер за сутки из alert_log
-                                    start, end, nth = closed[k]
-                                    text += "\n" + digest.clear_took(end - start, nth, sub.lang)
-                                items.append((sub.chat_id, text))
+                if new_keys or gone_keys:
+                    log.info("alerts: +%s -%s", [current[k]["location_title"] for k in new_keys],
+                             [known[k]["location_title"] for k in gone_keys])
+                    items = alert_items(db.all(), current, new_keys, known, gone_keys, closed)
                     # рассылка идёт в фоне, опрос тревог не ждёт её окончания;
                     # пачки уходят по очереди, так что «відбій» не обгонит тревогу
                     t = asyncio.create_task(_send_alerts(items))
