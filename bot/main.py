@@ -363,7 +363,12 @@ def quiet_label(spec: str) -> str:
 def stats_text(sub: Sub, days: int) -> str:
     now = datetime.now(TZ)
     rows = db.alert_rows((now - timedelta(days=days + 1)).timestamp())
-    return digest.stats_text(rows, sub.oblasts, sub.raion, now, days, db.alert_log_since(), sub.lang)
+    text = digest.stats_text(rows, sub.oblasts, sub.raion, now, days, db.alert_log_since(), sub.lang)
+    if days > 1:
+        pw = week_power_lines(sub, now)
+        if pw:
+            text += "\n\n" + "\n".join(pw)
+    return text
 
 
 def stats_kb(days: int, lang: str | None = None) -> InlineKeyboardMarkup:
@@ -395,6 +400,10 @@ def summary_text(sub: Sub, now: datetime) -> str:
                     if alerts.matches(a, sub.oblast, sub.raion)]
             parts.append(T(lang, "now_alerts", x=alerts.fmt_list(mine, sub.oblasts, lang))
                          if mine else T(lang, "now_no_alerts"))
+    if now.weekday() == 0:   # понедельник — итоги прошлой недели
+        week = week_text(sub, now)
+        if week:
+            parts.append(week)
     return "\n\n".join(parts)
 
 
@@ -562,11 +571,13 @@ async def power_loop():
     while True:
         beats["power"] = time.monotonic()
         db.cleanup((datetime.now(TZ).date() - timedelta(days=1)).isoformat())
+        db.power_log_cleanup((datetime.now(TZ).date() - timedelta(days=POWER_LOG_DAYS)).isoformat())
         # источник могли убрать из regions.py, а в БД он остался — пропускаем
         for src in db.used_sources() & POWER_SOURCES.keys():
             power_ok_at.setdefault(src, datetime.now(TZ))  # отсчёт «не грузится» — с запуска
             try:
                 changed = await refresh_source(src)
+                log_power(src)
             except Exception as e:  # noqa: BLE001
                 log.warning("power source %s: %s", src, e)
                 changed = {}
@@ -592,6 +603,64 @@ async def power_loop():
                     items.append((sub.chat_id, head + "\n" + "\n".join(lines) + note))
             await send_many(items)
         await asyncio.sleep(config.POWER_POLL_SECONDS)
+
+
+POWER_LOG_DAYS = 60   # сколько дней хранить часы без света по графику
+
+
+def log_power(src: str):
+    """Запомнить, сколько часов без света по графику вчера и сегодня у каждой очереди
+    источника: сам график (sched) хранится только до вчера, а итогам недели нужны 7 дней.
+    Сегодняшнее значение переписывается, пока график меняется; вчерашнее — уже окончательное."""
+    if is_static(src) or src not in source_cache:
+        return
+    t = datetime.now(TZ).date()
+    days = {(t - timedelta(days=1)).isoformat(), t.isoformat()}
+    for q, by_day in source_cache[src][0].items():
+        for day, iv in by_day.items():
+            if day in days:
+                db.power_log_put(src, q, day, power.outage_minutes(iv))
+    db.commit()
+
+
+def week_power_lines(sub: Sub, now: datetime) -> list[str]:
+    """Часы без света по графику за 7 полных дней до сегодня у очередей чата."""
+    lang = sub.lang
+    last = now.date() - timedelta(days=1)
+    first = last - timedelta(days=6)
+    pairs = [(src, q) for src in sub.powers if not is_static(src) for q in sub.queues_of(src)]
+    if not pairs:
+        return []
+    lines = [T(lang, "week_power", a=f"{first:%d.%m}", b=f"{last:%d.%m}")]
+    for src, q in pairs:
+        minutes, ndays = db.power_log_sum(src, q, first.isoformat(), last.isoformat())
+        name = queue_tag(sub, src, q).strip(" ()")
+        if len(sub.powers) <= 1:   # «Черга 1.1»; «м. Київ, черга 3.2» не трогаем
+            name = name[:1].upper() + name[1:]
+        if not ndays:
+            lines.append(T(lang, "week_power_nodata", name=name))
+            continue
+        line = T(lang, "week_power_line", name=name, dur=digest.fmt_duration(minutes * 60, lang)
+                 if minutes else T(lang, "week_power_zero"))
+        if ndays < 7:
+            line += T(lang, "week_power_days", n=ndays)
+        lines.append(line)
+    return lines
+
+
+def week_text(sub: Sub, now: datetime) -> str:
+    """Итоги недели (в утренней сводке по понедельникам): тревоги за 7 дней и часы без света."""
+    lang = sub.lang
+    parts = [T(lang, "week_title")]
+    if sub.oblasts:
+        since = (now - timedelta(days=7)).timestamp()
+        rows = db.alert_rows(since)
+        parts.append("\n".join([T(lang, "week_alerts")] + digest.stats_lines(
+            rows, sub.oblasts, sub.raion, since, now.timestamp(), lang)))
+    pw = week_power_lines(sub, now)
+    if pw:
+        parts.append("\n".join(pw))
+    return "\n\n".join(parts) if len(parts) > 1 else ""
 
 
 def queues_tag(sub: Sub, pairs: list[tuple[str, str]]) -> str:
@@ -677,6 +746,49 @@ async def current_alerts() -> dict[str, dict]:
 RESUME_SECONDS = 600
 
 
+def marks_since() -> float:
+    """С какого момента бот отмечает, о каких тревогах сообщил чату. Тревоги, начавшиеся
+    раньше (до обновления), закрываются по-старому — иначе их відбій не пришёл бы никому."""
+    v = db.setting("alert_marks_since")
+    if not v:
+        v = str(time.time())
+        db.set_setting("alert_marks_since", v)
+    return float(v)
+
+
+def alert_items(subs, current: dict, new_keys, known: dict, gone_keys,
+                closed: dict[str, tuple[float, float, int]]) -> list[tuple[int, str]]:
+    """Сообщения о новых тревогах и відбоях для всех чатов. О начале тревоги чату ставится
+    отметка al|<ключ>, и відбій приходит только при ней: если тип тревоги включили, область
+    или район добавили, пока тревога шла, «відбій» без «тривоги» не придёт."""
+    since = marks_since()
+    day = today()
+    items = []
+    for sub in subs:
+        many = len(sub.oblasts) > 1
+        muted = sub.muted
+        for k in new_keys:
+            a = current[k]
+            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
+                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
+                db.mark_sent(sub.chat_id, "al|" + k, day, commit=False)
+        for k in gone_keys:
+            a = known[k]
+            if not alerts.matches(a, sub.oblast, sub.raion) or alerts.is_muted(a, muted):
+                continue
+            start = closed[k][0] if k in closed else None
+            if (start is None or start >= since) and not db.was_sent(sub.chat_id, "al|" + k):
+                continue   # о начале этой тревоги чат не знал
+            text = alerts.fmt_clear(a, many, sub.lang)
+            if k in closed:   # длительность и номер за сутки из alert_log
+                s, end, nth = closed[k]
+                text += "\n" + digest.clear_took(end - s, nth, sub.lang)
+            items.append((sub.chat_id, text))
+    db.alert_marks_drop(gone_keys)
+    db.commit()
+    return items
+
+
 async def alerts_loop():
     global last_alerts, last_alerts_at
     known: dict[str, dict] | None = None
@@ -687,6 +799,7 @@ async def alerts_loop():
     except Exception as e:  # noqa: BLE001
         log.warning("alert log resume: %s", e)
     first = True
+    marks_since()   # запомнить момент обновления до первой тревоги
     while True:
         beats["alerts"] = time.monotonic()
         try:
@@ -699,28 +812,15 @@ async def alerts_loop():
                 first = False
             except Exception as e:  # noqa: BLE001
                 log.warning("alert log: %s", e)
-            if known is not None:
-                new = [current[k] for k in current.keys() - known.keys()]
+            if known is None:
+                db.alert_marks_prune(current)   # после долгого простоя — старые отметки не нужны
+            else:
+                new_keys = current.keys() - known.keys()
                 gone_keys = known.keys() - current.keys()
-                gone = [known[k] for k in gone_keys]
-                if new or gone:
-                    log.info("alerts: +%s -%s", [a["location_title"] for a in new],
-                             [a["location_title"] for a in gone])
-                    items = []
-                    for sub in db.all():
-                        many = len(sub.oblasts) > 1
-                        muted = sub.muted
-                        for a in new:
-                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
-                                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
-                        for k in gone_keys:
-                            a = known[k]
-                            if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
-                                text = alerts.fmt_clear(a, many, sub.lang)
-                                if k in closed:   # длительность и номер за сутки из alert_log
-                                    start, end, nth = closed[k]
-                                    text += "\n" + digest.clear_took(end - start, nth, sub.lang)
-                                items.append((sub.chat_id, text))
+                if new_keys or gone_keys:
+                    log.info("alerts: +%s -%s", [current[k]["location_title"] for k in new_keys],
+                             [known[k]["location_title"] for k in gone_keys])
+                    items = alert_items(db.all(), current, new_keys, known, gone_keys, closed)
                     # рассылка идёт в фоне, опрос тревог не ждёт её окончания;
                     # пачки уходят по очереди, так что «відбій» не обгонит тревогу
                     t = asyncio.create_task(_send_alerts(items))
@@ -1821,7 +1921,69 @@ async def check_text(lang: str | None) -> str:
 
 
 def check_kb(lang: str | None) -> InlineKeyboardMarkup:
-    return kb([[(T(lang, "hc_again"), "hc:again")]])
+    return kb([[(T(lang, "hc_again"), "hc:again")], [(T(lang, "test_btn"), "nt:run")]])
+
+
+# ---------- тестовое уведомление ----------
+TEST_DELAY = 10      # секунд до теста: успеть свернуть Telegram (в открытом чате звука нет)
+TEST_EVERY = 60      # не чаще раза в минуту на чат
+_test_at: dict[int, float] = {}
+
+
+def test_text(sub: Sub | None, now: datetime) -> str:
+    lang = sub.lang if sub else None
+    lines = [T(lang, "test_msg")]
+    if sub and sub.quiet:
+        key = "test_quiet_now" if digest.in_quiet(sub.quiet, now) else "test_quiet"
+        lines.append(T(lang, key, x=quiet_label(sub.quiet)))
+    if sub and not sub.oblasts:
+        lines.append(T(lang, "test_no_oblast"))
+    if sub and sub.muted:
+        lines.append(T(lang, "d_muted", x=", ".join(type_name(t, lang) for t in alerts.ALERT_TYPES
+                                                     if t in sub.muted)))
+    return "\n\n".join(lines)
+
+
+def test_allowed(chat_id: int, mono: float | None = None) -> bool:
+    mono = time.monotonic() if mono is None else mono
+    if mono - _test_at.get(chat_id, -TEST_EVERY) < TEST_EVERY:
+        return False
+    _test_at[chat_id] = mono
+    return True
+
+
+async def send_test(chat_id: int, topic: int | None):
+    """Через TEST_DELAY с — сообщение со звуком (как начало тревоги, даже в тихие часы)."""
+    await asyncio.sleep(TEST_DELAY)
+    try:
+        await bot.send_message(chat_id, test_text(db.get(chat_id), datetime.now(TZ)),
+                               message_thread_id=topic, disable_notification=False)
+    except Exception as e:  # noqa: BLE001
+        log.warning("test notification to %s: %s", chat_id, e)
+
+
+def start_test(chat_id: int, topic: int | None):
+    t = asyncio.create_task(send_test(chat_id, topic))
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+
+
+@dp.message(Command("test"))
+async def cmd_test(m: Message):
+    lang = lang_of(m.chat.id)
+    if not test_allowed(m.chat.id):
+        return await reply(m, T(lang, "test_busy"))
+    await reply(m, T(lang, "test_wait", n=TEST_DELAY))
+    start_test(m.chat.id, topic_of(m))
+
+
+@dp.callback_query(F.data == "nt:run")
+async def cb_test(c: CallbackQuery):
+    lang = lang_of(c.message.chat.id)
+    if not test_allowed(c.message.chat.id):
+        return await c.answer(T(lang, "test_busy"), show_alert=True)
+    await c.answer(T(lang, "test_cb", n=TEST_DELAY), show_alert=True)
+    start_test(c.message.chat.id, topic_of(c.message))
 
 
 @dp.message(Command("ping"))

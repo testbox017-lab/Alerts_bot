@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS alert_log (
     start_ts REAL NOT NULL,
     end_ts   REAL
 );
+CREATE TABLE IF NOT EXISTS power_log (
+    power   TEXT NOT NULL,
+    queue   TEXT NOT NULL,
+    day     TEXT NOT NULL,
+    minutes INTEGER NOT NULL,
+    PRIMARY KEY (power, queue, day)
+);
 CREATE INDEX IF NOT EXISTS alert_log_open ON alert_log(key, end_ts);
 """
 # столбцы, добавленные после первого запуска: (имя, определение)
@@ -250,10 +257,38 @@ class DB:
             self.c.commit()
 
     def cleanup(self, before_day: str):
-        self.c.execute("DELETE FROM sent WHERE day<?", (before_day,))
+        # отметки «о тревоге сообщили» (al|…) живут, пока идёт тревога, — их чистит alerts_loop
+        self.c.execute("DELETE FROM sent WHERE day<? AND key NOT LIKE 'al|%'", (before_day,))
         self.c.execute("DELETE FROM overrides WHERE day<?", (before_day,))
         self.c.execute("DELETE FROM sched WHERE day<?", (before_day,))
         self.c.commit()
+
+    # ----- какие тревоги чат получил (відбій шлём только по ним) -----
+    def alert_marks_drop(self, keys):
+        """Тревоги закончились — отметки «о тревоге сообщили» больше не нужны."""
+        self.c.executemany("DELETE FROM sent WHERE key=?", [("al|" + k,) for k in keys])
+
+    def alert_marks_prune(self, active):
+        """Убрать отметки тревог, которых уже нет (закончились, пока бот лежал)."""
+        active = {"al|" + k for k in active}
+        stale = [(k,) for (k,) in self.c.execute("SELECT DISTINCT key FROM sent WHERE key LIKE 'al|%'")
+                 if k not in active]
+        self.c.executemany("DELETE FROM sent WHERE key=?", stale)
+        self.c.commit()
+
+    # ----- часы без света по графику (для итогов недели) -----
+    def power_log_put(self, src: str, queue: str, day: str, minutes: int):
+        self.c.execute("INSERT OR REPLACE INTO power_log VALUES(?,?,?,?)", (src, queue, day, minutes))
+
+    def power_log_sum(self, src: str, queue: str, first: str, last: str) -> tuple[int, int]:
+        """(минут без света, дней с данными) за дни first..last включительно."""
+        m, n = self.c.execute("SELECT COALESCE(SUM(minutes),0), COUNT(*) FROM power_log "
+                              "WHERE power=? AND queue=? AND day>=? AND day<=?",
+                              (src, queue, first, last)).fetchone()
+        return m, n
+
+    def power_log_cleanup(self, before_day: str):
+        self.c.execute("DELETE FROM power_log WHERE day<?", (before_day,))
 
     # ----- журнал тревог (для статистики и утренней сводки) -----
     def alerts_sync(self, current: dict[str, dict], ts: float,
