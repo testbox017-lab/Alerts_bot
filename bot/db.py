@@ -250,9 +250,23 @@ class DB:
             self.c.commit()
 
     def cleanup(self, before_day: str):
-        self.c.execute("DELETE FROM sent WHERE day<?", (before_day,))
+        # отметки «о тревоге сообщили» (al|…) живут, пока идёт тревога, — их чистит alerts_loop
+        self.c.execute("DELETE FROM sent WHERE day<? AND key NOT LIKE 'al|%'", (before_day,))
         self.c.execute("DELETE FROM overrides WHERE day<?", (before_day,))
         self.c.execute("DELETE FROM sched WHERE day<?", (before_day,))
+        self.c.commit()
+
+    # ----- какие тревоги чат получил (відбій шлём только по ним) -----
+    def alert_marks_drop(self, keys):
+        """Тревоги закончились — отметки «о тревоге сообщили» больше не нужны."""
+        self.c.executemany("DELETE FROM sent WHERE key=?", [("al|" + k,) for k in keys])
+
+    def alert_marks_prune(self, active):
+        """Убрать отметки тревог, которых уже нет (закончились, пока бот лежал)."""
+        active = {"al|" + k for k in active}
+        stale = [(k,) for (k,) in self.c.execute("SELECT DISTINCT key FROM sent WHERE key LIKE 'al|%'")
+                 if k not in active]
+        self.c.executemany("DELETE FROM sent WHERE key=?", stale)
         self.c.commit()
 
     # ----- журнал тревог (для статистики и утренней сводки) -----

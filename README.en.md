@@ -21,7 +21,7 @@ In other oblasts alerts still work, and the outage schedule can be entered by ha
 
 Every alert carries a level mark, like the colours on alert maps: 🔴 means the whole oblast, 🟡 means only part of it (a raion or hromada). The alert-start notification also has a line explaining the mark. The all-clear says how long the alert lasted and which alert of the day it was for that place: "⏱ Тривала 1 год 20 хв · тривога №2 за добу".
 
-Alert types are the ones the sources provide: 🚨 air raid, 💥 artillery shelling threat, ⚔️ urban fights, ☣️ chemical, ☢️ radiation. Unwanted types can be turned off in ⚙️ → 🏷 Типи тривог: neither the start nor the all-clear is sent for them (they still show in "Alerts now" and on the map). Neither alerts.in.ua nor ukrainealarm marks missiles, drones or ballistic threats separately.
+Alert types are the ones the sources provide: 🚨 air raid, 💥 artillery shelling threat, ⚔️ urban fights, ☣️ chemical, ☢️ radiation. Unwanted types can be turned off in ⚙️ → 🏷 Типи тривог: neither the start nor the all-clear is sent for them (they still show in "Alerts now" and on the map). An all-clear is sent only for alerts whose start the chat was notified about: if a type was turned on or an oblast added during an alert, no lone all-clear arrives. Neither alerts.in.ua nor ukrainealarm marks missiles, drones or ballistic threats separately.
 
 ## Buttons and commands
 
