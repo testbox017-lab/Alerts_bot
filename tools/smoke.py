@@ -26,8 +26,12 @@ def main() -> int:
     assert alertmap.hromadas(), "нет bot/geo/hromadas.json.gz"
     png = alertmap.render({"Чернігівська область": "whole"}, lang="uk", when="04.12.2026 12:00")
     assert png[:8] == b"\x89PNG\r\n\x1a\n" and len(png) > 10_000, "карта не нарисовалась"
+    ob = {"location_title": "Чернігівська область", "location_oblast": "Чернігівська область",
+          "location_type": "oblast", "alert_type": "air_raid"}
+    gif = alertmap.animate([(ob, 0, 3600)], 0, 7200, lang="uk", label=str)
+    assert gif[:6] == b"GIF89a", "анимация не нарисовалась"
     assert i18n.t("ru", "no_alerts")
-    print(f"smoke ok: карта {len(png) // 1024} КБ")
+    print(f"smoke ok: карта {len(png) // 1024} КБ, анимация {len(gif) // 1024} КБ")
     return 0
 
 

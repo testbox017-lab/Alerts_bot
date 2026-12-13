@@ -30,9 +30,9 @@ def test_stats_split_by_type_only_when_several():
 def test_history_type_buttons():
     rows = main.history_kb(["air_raid", "artillery_shelling"], None, None).inline_keyboard
     data = [b.callback_data for r in rows for b in r]
-    assert data == ["map:24:air_raid", "map:24:artillery_shelling", "map"]
+    assert data == ["map:24:air_raid", "map:24:artillery_shelling", "map:gif", "map"]
     rows = main.history_kb(["air_raid", "artillery_shelling"], "artillery_shelling", None).inline_keyboard
     data = [b.callback_data for r in rows for b in r]
-    assert data == ["map:24:air_raid", "map:24", "map"]
+    assert data == ["map:24:air_raid", "map:24", "map:gif", "map"]
     assert [b.callback_data for r in main.history_kb(["air_raid"], None, None).inline_keyboard
-            for b in r] == ["map"]
+            for b in r] == ["map:gif", "map"]

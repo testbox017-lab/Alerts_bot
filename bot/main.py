@@ -969,7 +969,7 @@ def history_kb(types: list[str], typ: str | None, lang: str | None) -> InlineKey
         if typ:
             btns.append((T(lang, "hist_all_btn"), "map:24"))
         rows += chunk(btns, 1)
-    rows.append([(T(lang, "map_now_btn"), "map")])
+    rows.append([(T(lang, "gif_btn"), "map:gif"), (T(lang, "map_now_btn"), "map")])
     return kb(rows)
 
 
@@ -1010,13 +1010,46 @@ async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = No
                          message_thread_id=topic, reply_markup=history_kb(types, typ, lang))
 
 
+_gif_cache: dict[tuple, bytes] = {}
+GIF_CACHE_SECONDS = 120
+
+
+async def send_history_gif(chat_id: int, sub: Sub | None, topic: int | None = None):
+    """Анимация за сутки: карта тревог по часам (GIF)."""
+    lang = sub.lang if sub else None
+    now = datetime.now(TZ)
+    start = now - timedelta(days=1)
+    since, until = start.timestamp(), now.timestamp()
+    mine = tuple(sub.oblasts) if sub else ()
+    key = (i18n.norm(lang), mine, int(until // GIF_CACHE_SECONDS))
+    gif = _gif_cache.get(key)
+    if gif is None:
+        rows = db.alert_rows(since)
+        try:
+            gif = await asyncio.to_thread(alertmap.animate, rows, since, until, mine, lang,
+                                          lambda t: f"{datetime.fromtimestamp(t, TZ):%d.%m %H:%M}")
+        except Exception as e:  # noqa: BLE001
+            log.exception("анимация карты тревог")
+            return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
+                                          message_thread_id=topic)
+        _gif_cache.clear()          # храним только последнюю: старые не нужны
+        _gif_cache[key] = gif
+    period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
+    await bot.send_animation(chat_id, BufferedInputFile(gif, "alerts_24h.gif"),
+                             caption=T(lang, "gif_caption", x=period), message_thread_id=topic,
+                             reply_markup=kb([[(T(lang, "hist_btn"), "map:24"), (T(lang, "map_now_btn"), "map")]]))
+
+
 MAP24_ARGS = {"24", "24h", "24г", "доба", "добу", "сутки", "day"}
 
 
 @dp.message(Command("map"))
 async def cmd_map(m: Message, command: CommandObject):
-    if (command.args or "").strip().lower() in MAP24_ARGS:     # /map 24, /map доба — карта за сутки
+    arg = (command.args or "").strip().lower()
+    if arg in MAP24_ARGS:     # /map 24, /map доба — карта за сутки
         return await send_history_map(m.chat.id, db.get(m.chat.id), topic_of(m))
+    if arg in ("gif", "гиф", "анімація", "анимация"):
+        return await send_history_gif(m.chat.id, db.get(m.chat.id), topic_of(m))
     await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
 
 
@@ -1028,6 +1061,17 @@ async def cmd_map24(m: Message):
 @dp.message(BTN_MAP)
 async def btn_map(m: Message):
     await send_map(m.chat.id, db.get(m.chat.id), topic_of(m))
+
+
+@dp.callback_query(F.data == "map:gif")
+async def cb_map_gif(c: CallbackQuery):
+    await c.answer(T(lang_of(c.message.chat.id), "gif_wait"))
+    await send_history_gif(c.message.chat.id, db.get(c.message.chat.id), topic_of(c.message))
+
+
+@dp.message(Command("mapgif"))
+async def cmd_map_gif(m: Message):
+    await send_history_gif(m.chat.id, db.get(m.chat.id), topic_of(m))
 
 
 @dp.callback_query(F.data.startswith("map:24"))
