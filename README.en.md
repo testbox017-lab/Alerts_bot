@@ -39,7 +39,7 @@ After `/start` a menu appears at the bottom of the screen: **💡 Power schedule
 | `/raion Ніжинський, Бахмацька` | the same as text: whole-oblast alerts plus these raions/hromadas in all the chat's oblasts; `/raion clear` for the whole oblast |
 | `/svet` | schedule for today and tomorrow (the "📋 All queues" button shows every queue of the provider; with several oblasts there is one button per oblast) |
 | `/svet 06:00-09:00 15-18` | manual override for today (`/svet zavtra …` for tomorrow, `/svet -` for no outages, `/svet clear` to remove overrides) |
-| `/remind 30` | how many minutes in advance to warn before power goes off and comes back: "🔌 Через 30 хв (15:00) вимкнуть світло" (`0` turns reminders off). ⚙️ → ⏰ Нагадування offers the same with buttons (5–120 min) plus a "before power returns too" switch, so you can get only the power-off warnings. Queues with the same time come in one message |
+| `/remind 30 15` | how many minutes in advance to warn before power goes off and before it comes back: "🔌 Через 30 хв (15:00) вимкнуть світло", "💡 Через 15 хв (18:00) мають дати світло" (`0` = no warning; a single number sets only the power-off lead). ⚙️ → ⏰ Нагадування offers the same with buttons (5–120 min) in two separate submenus: 🔌 before power-off and 💡 before power returns. Queues with the same time come in one message |
 | `/stats` | alert statistics for your oblasts: today and the last 7 days; if several threat types occurred, one more line per type (the 7-day tab also shows scheduled outage hours per queue) (also the "📊 Статистика" button under "🚨 Alerts now") |
 | `/ping` | connection check: server uptime, Telegram API latency, every alert and schedule source (HTTP code, ms), whether broadcasts run and the next one, bot version; "🔄 Check again" and "🔔 Test notification" buttons. Also ⚙️ → 📶 Connection. The active alert source is not queried again (last poll is reused); keyed ukrainealarm at most once per 5 minutes |
 | `/test` | test notification: after 10 s a message with sound arrives (like an alert start, even in quiet hours) with hints: quiet hours, muted types, no oblasts selected. At most once a minute per chat |
@@ -112,7 +112,7 @@ While the secrets are not set, the deploy step is skipped with a warning.
 | `BACKUP_HOUR` | 4 | daily DB backup hour (Kyiv), `-1` disables |
 | `BACKUP_KEEP` | 14 | how many backups to keep in `data/backups` |
 | `BACKUP_TELEGRAM` | 1 | `1` also sends the backup file to the bot owner |
-| `DEFAULT_REMIND` | 30 | default reminder lead time, minutes |
+| `DEFAULT_REMIND` | 30 | default reminder lead time for new chats (before power-off and before power returns), minutes |
 | `DEFAULT_SUMMARY` | 07:00 | morning summary time for new chats (and existing ones on first start after the update); empty = off |
 | `ALERT_LOG_DAYS` | 31 | how many days of alert history to keep for `/stats` |
 | `POSSIBLE_AS_OFF` | 1 | `1` treats "possible outage" slots as outages, `0` ignores them |

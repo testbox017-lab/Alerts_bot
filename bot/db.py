@@ -59,8 +59,8 @@ CREATE INDEX IF NOT EXISTS alert_log_open ON alert_log(key, end_ts);
 """
 # столбцы, добавленные после первого запуска: (имя, определение)
 SUB_COLUMNS_ADDED = [("summary", "TEXT"), ("quiet", "TEXT"), ("lang", "TEXT"), ("remind_on", "INTEGER"),
-                     ("mute", "TEXT")]
-SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet,lang,remind_on,mute"
+                     ("mute", "TEXT"), ("remind_up", "INTEGER")]
+SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet,lang,remind_on,mute,remind_up"
 
 
 @dataclass
@@ -71,12 +71,21 @@ class Sub:
     raion: str | None
     power: str | None  # поставщики графиков через запятую (до 5), первый — главный: "chernihiv,kyiv"
     queue: str | None  # очереди с поставщиком: "chernihiv:1.1,kyiv:3.2" (старое "1.1" — у главного)
-    remind: int
+    remind: int                 # за сколько минут предупреждать об отключении, 0 — не предупреждать
     summary: str | None = None  # время утренней сводки «07:00» или None — выключена
     quiet: str | None = None    # тихие часы «23:00-07:00» или None
     lang: str | None = None     # язык чата "uk"/"ru"; None — украинский (как было до выбора языка)
-    remind_on: int | None = None  # 0 — напоминать только об отключении; None/1 — и о включении
+    remind_on: int | None = None  # устарело (до remind_up): 0 — только об отключении; None/1 — и о включении
     mute: str | None = None     # типы тревог без уведомлений через запятую: "artillery_shelling,urban_fights"
+    remind_up: int | None = None  # за сколько минут предупреждать о включении, 0 — не предупреждать
+
+    @property
+    def remind_back(self) -> int:
+        """Минуты до включения света. None — чат из базы до разделения: как раньше,
+        то же время, что перед отключением, если не был выключен переключатель remind_on."""
+        if self.remind_up is not None:
+            return self.remind_up
+        return 0 if self.remind_on == 0 else self.remind
 
     @property
     def oblasts(self) -> list[str]:
@@ -129,6 +138,8 @@ class DB:
                 self.c.execute(f"ALTER TABLE subs ADD COLUMN {name} {decl}")
                 if name == "summary" and config.DEFAULT_SUMMARY:   # сводка включена и старым чатам
                     self.c.execute("UPDATE subs SET summary=?", (config.DEFAULT_SUMMARY,))
+                if name == "remind_up":   # раньше «перед включенням» было то же время, что и перед отключением
+                    self.c.execute("UPDATE subs SET remind_up = CASE WHEN remind_on=0 THEN 0 ELSE remind END")
         self._migrate_queues()
         self.c.commit()
 
@@ -149,9 +160,10 @@ class DB:
         return Sub(*r) if r else None
 
     def ensure(self, chat_id: int, title: str | None) -> Sub:
-        self.c.execute("INSERT INTO subs(chat_id,title,remind,summary) VALUES(?,?,?,?) "
+        self.c.execute("INSERT INTO subs(chat_id,title,remind,remind_up,summary) VALUES(?,?,?,?,?) "
                        "ON CONFLICT(chat_id) DO UPDATE SET title=excluded.title",
-                       (chat_id, title, config.DEFAULT_REMIND, config.DEFAULT_SUMMARY or None))
+                       (chat_id, title, config.DEFAULT_REMIND, config.DEFAULT_REMIND,
+                        config.DEFAULT_SUMMARY or None))
         self.c.commit()
         return self.get(chat_id)
 
