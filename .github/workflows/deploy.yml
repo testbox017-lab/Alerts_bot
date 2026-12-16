@@ -78,31 +78,21 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+  # На сервере ключ деплоя ограничен в authorized_keys: restrict,command="/usr/local/bin/alerts-bot-deploy"
+  # (копия скрипта — tools/alerts-bot-deploy). Что бы ни прислал workflow, сервер выполняет только этот скрипт:
+  # docker compose pull + up -d готового публичного образа. docker-compose.yml лежит на сервере и меняется вручную.
   deploy:
     needs: [test, build]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      packages: read
+    permissions: {}
     env:
       HAS_SSH: ${{ secrets.SSH_HOST != '' }}
     steps:
       - name: Skip (no SSH secrets yet)
         if: env.HAS_SSH != 'true'
         run: echo "::warning::SSH_HOST/SSH_USER/SSH_KEY не заданы в Secrets — деплой пропущен"
-      - uses: actions/checkout@v4
-        if: env.HAS_SSH == 'true'
-      - name: Copy compose file
-        if: env.HAS_SSH == 'true'
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.SSH_HOST }}
-          username: ${{ secrets.SSH_USER }}
-          key: ${{ secrets.SSH_KEY }}
-          port: ${{ secrets.SSH_PORT || 22 }}
-          source: docker-compose.yml
-          target: ~/alerts_bot
       - name: Pull & restart
         if: env.HAS_SSH == 'true'
         uses: appleboy/ssh-action@v1.0.3
@@ -111,19 +101,5 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_KEY }}
           port: ${{ secrets.SSH_PORT || 22 }}
-          script: |
-            set -e
-            # защита от деплоя не на тот сервер: секрет DEPLOY_HOSTNAME = вывод `hostname` на OVH
-            want="${{ secrets.DEPLOY_HOSTNAME }}"
-            if [ -n "$want" ] && [ "$(hostname)" != "$want" ]; then
-              echo "::error::Не тот сервер: hostname не совпадает с DEPLOY_HOSTNAME"; exit 1
-            fi
-            echo "Контейнеры на сервере:"; docker ps --format '  {{.Names}}  ({{.Status}})'
-            cd ~/alerts_bot
-            test -f .env || { echo "Нет ~/alerts_bot/.env на сервере"; exit 1; }
-            mkdir -p data && chown 1000:1000 data 2>/dev/null || sudo -n chown 1000:1000 data || true
-            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-            docker compose pull
-            docker compose up -d --remove-orphans
-            docker logout ghcr.io
-            docker image prune -f
+          # сервер всё равно запускает свой alerts-bot-deploy, команда здесь — для понятности лога
+          script: alerts-bot-deploy

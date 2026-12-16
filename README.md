@@ -79,7 +79,7 @@ nano .env   # вставить содержимое .env.example и заполн
 
 1. проверяет код (`ruff`) и гоняет тесты (`pytest`, без сети);
 2. собирает Docker-образ, проверяет его (`tools/smoke.py`: импорт, база, карта со шрифтом) и публикует в `ghcr.io/testbox017-lab/alerts_bot`;
-3. по SSH копирует `docker-compose.yml` в `~/alerts_bot` на сервер и делает `docker compose pull && docker compose up -d`.
+3. заходит на сервер по SSH ключом деплоя, а сервер запускает `/usr/local/bin/alerts-bot-deploy`: `docker compose pull && docker compose up -d` и проверка, что контейнер работает.
 
 Если упал любой шаг, следующие не выполняются: сломанный код до сервера не доходит. На pull request выполняются шаги 1–2 (без публикации образа). Два push подряд деплоятся по очереди.
 
@@ -100,6 +100,11 @@ ssh-keygen -t ed25519 -f deploy_key -N "" -C "github-deploy"
 ssh-copy-id -i deploy_key.pub user@server
 # содержимое deploy_key -> секрет SSH_KEY
 ```
+
+На сервере ключ ограничен: в `authorized_keys` перед ним стоит `restrict,command="/usr/local/bin/alerts-bot-deploy"`
+(скрипт — `tools/alerts-bot-deploy`, ставится вручную: `install -o root -g root -m 755`). По этому ключу нельзя получить
+оболочку или выполнить свою команду, только деплой. `docker-compose.yml` лежит на сервере (`~/alerts_bot`, владелец root)
+и workflow его не копирует: если он поменялся в репозитории, обновите его на сервере вручную.
 
 Пока секреты не заданы, деплой просто пропускается с предупреждением.
 
