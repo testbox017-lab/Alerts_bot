@@ -78,7 +78,7 @@ On every push to `main`, the workflow `.github/workflows/deploy.yml`:
 
 1. lints the code (`ruff`) and runs the tests (`pytest`, no network);
 2. builds the Docker image, checks it (`tools/smoke.py`: imports, database, map with font) and publishes it to `ghcr.io/testbox017-lab/alerts_bot`;
-3. copies `docker-compose.yml` to `~/alerts_bot` on the server over SSH and runs `docker compose pull && docker compose up -d`.
+3. logs in to the server over SSH with the deploy key; the server runs `/usr/local/bin/alerts-bot-deploy`: `docker compose pull && docker compose up -d` and checks that the container is running.
 
 If any step fails, the following ones are skipped, so broken code never reaches the server. Pull requests run steps 1–2 (without publishing the image). Two pushes in a row deploy one after another.
 
@@ -99,6 +99,11 @@ ssh-keygen -t ed25519 -f deploy_key -N "" -C "github-deploy"
 ssh-copy-id -i deploy_key.pub user@server
 # contents of deploy_key -> SSH_KEY secret
 ```
+
+On the server the key is restricted: its line in `authorized_keys` starts with `restrict,command="/usr/local/bin/alerts-bot-deploy"`
+(the script is `tools/alerts-bot-deploy`, installed by hand: `install -o root -g root -m 755`). The key gives no shell and
+cannot run its own commands, only the deploy. `docker-compose.yml` lives on the server (`~/alerts_bot`, owned by root) and
+the workflow does not copy it: if it changes in the repository, update it on the server by hand.
 
 While the secrets are not set, the deploy step is skipped with a warning.
 

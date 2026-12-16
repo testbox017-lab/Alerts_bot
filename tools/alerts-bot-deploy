@@ -1,0 +1,19 @@
+#!/bin/sh
+# Деплой alerts_bot по ключу GitHub Actions (command= в /root/.ssh/authorized_keys): только pull и запуск
+# готового образа. Команда из workflow игнорируется; docker-compose.yml лежит на сервере и меняется вручную.
+set -eu
+exec 9>/run/alerts-bot-deploy.lock
+flock -w 600 9
+cd /root/alerts_bot
+test -f .env || { echo "Нет /root/alerts_bot/.env"; exit 1; }
+grep -q 'image: ghcr.io/testbox017-lab/alerts_bot:latest' docker-compose.yml || { echo "docker-compose.yml изменён"; exit 1; }
+echo "Сервер: $(hostname)"
+docker ps --format '  {{.Names}}  ({{.Status}})'
+mkdir -p data && chown 1000:1000 data
+docker compose pull bot
+docker compose up -d --remove-orphans
+docker image prune -f >/dev/null
+sleep 10
+state=$(docker inspect -f '{{.State.Status}}' alerts_bot-bot-1)
+echo "alerts_bot-bot-1: $state"
+[ "$state" = running ]
