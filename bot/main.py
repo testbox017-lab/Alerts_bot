@@ -86,8 +86,21 @@ _bg_tasks: set[asyncio.Task] = set()
 _alerts_lock = asyncio.Lock()   # тревоги уходят пачками строго по очереди
 
 
-class Loud(str):
+class Msg(str):
+    """Текст с явным видом для приложения (kind: alert/clear/…) и ключом тревоги (key):
+    по key відбій заменяет уведомление о тревоге на телефоне. Обычная строка — вид по значку."""
+    kind: str | None = None
+    key: str | None = None
+
+
+class Loud(Msg):
     """Текст, который приходит со звуком и в тихие часы (начало тревоги)."""
+
+
+def tagged(text: str, kind: str, key: str | None = None, cls: type[Msg] = Msg) -> Msg:
+    m = cls(text)
+    m.kind, m.key = kind, key
+    return m
 
 
 def silent_now(sub: Sub | None, text: str) -> bool:
@@ -104,7 +117,8 @@ async def send(chat_id: int, text: str):
         chat_id = await _send_part(chat_id, part, silent, kb_menu)
         if chat_id is None:
             return
-    app_feed(chat_id, text)
+    app_feed(chat_id, text, kind=getattr(text, "kind", None), key=getattr(text, "key", None),
+             silent=silent)
 
 
 # чаты, к которым привязано Android-приложение (/app add): им сообщения бота копируются
@@ -115,7 +129,8 @@ app_chats: set[int] = set()
 fcm: push.FCM | None = None   # FCM_KEY_FILE задан и ключ прочитан
 
 
-def app_feed(chat_id: int, text: str, kind: str | None = None):
+def app_feed(chat_id: int, text: str, kind: str | None = None, key: str | None = None,
+             silent: bool = False):
     """Сообщение бота — в ленту приложения и push на телефоны этого чата."""
     if chat_id not in app_chats:
         return
@@ -127,7 +142,7 @@ def app_feed(chat_id: int, text: str, kind: str | None = None):
         return
     if fcm is not None and db.app_push_targets(chat_id):
         sub = db.get(chat_id)
-        data = push.payload(msg_id, kind, str(text), sub.title if sub else None)
+        data = push.payload(msg_id, kind, str(text), sub.title if sub else None, key, silent)
         t = asyncio.create_task(push_out(chat_id, data))
         _bg_tasks.add(t)
         t.add_done_callback(_bg_tasks.discard)
@@ -802,7 +817,8 @@ def alert_items(subs, current: dict, new_keys, known: dict, gone_keys,
         for k in new_keys:
             a = current[k]
             if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
-                items.append((sub.chat_id, Loud(alerts.fmt_alert(a, many, sub.lang, legend=True))))
+                items.append((sub.chat_id, tagged(alerts.fmt_alert(a, many, sub.lang, legend=True),
+                                                  "alert", k, Loud)))
                 db.mark_sent(sub.chat_id, "al|" + k, day, commit=False)
         for k in gone_keys:
             a = known[k]
@@ -815,7 +831,7 @@ def alert_items(subs, current: dict, new_keys, known: dict, gone_keys,
             if k in closed:   # длительность и номер за сутки из alert_log
                 s, end, nth = closed[k]
                 text += "\n" + digest.clear_took(end - s, nth, sub.lang)
-            items.append((sub.chat_id, text))
+            items.append((sub.chat_id, tagged(text, "clear", k)))
     db.alert_marks_drop(gone_keys)
     db.commit()
     return items

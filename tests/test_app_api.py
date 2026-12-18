@@ -389,7 +389,9 @@ def test_push_payload_and_jwt():
     from bot import push
     p = push.payload(7, "alert", "🚨 Повітряна тривога!\nЧернігівська область\n", "Сім'я")
     assert p == {"id": "7", "kind": "alert", "title": "🚨 Повітряна тривога!",
-                 "body": "Чернігівська область", "chat": "Сім'я"}
+                 "body": "Чернігівська область", "chat": "Сім'я", "key": "", "silent": "0"}
+    q = push.payload(8, "clear", "✅ Відбій", None, key="Чернігівська|x|air_raid", silent=True)
+    assert q["key"] == "Чернігівська|x|air_raid" and q["silent"] == "1"
     assert all(isinstance(v, str) for v in push.payload(1, "power", "x", None).values())
 
     priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)

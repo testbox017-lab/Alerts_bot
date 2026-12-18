@@ -57,3 +57,13 @@ def test_marks_survive_day_cleanup_and_prune_after_downtime():
     assert keys == {"al|x", "al|y"}                       # долгая тревога не теряет отметку
     db.alert_marks_prune({"x"})
     assert {k for (k,) in db.c.execute("SELECT key FROM sent")} == {"al|x"}
+
+
+def test_alert_and_clear_tagged_for_app(monkeypatch):
+    """Начало тревоги и відбій идут с явным видом и одним ключом: на телефоне відбій
+    заменяет уведомление о тревоге."""
+    db = subscribed_db()
+    first, second = two_runs(monkeypatch, db)
+    start, clear = first[0][1], second[0][1]
+    assert (start.kind, clear.kind) == ("alert", "clear")
+    assert start.key and start.key == clear.key

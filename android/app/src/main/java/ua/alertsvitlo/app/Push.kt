@@ -29,14 +29,26 @@ class App : Application() {
 }
 
 /**
- * Push от бота (FCM, только data). Каждое сообщение бота в чат приходит с видом kind:
- * alert / clear — канал «Тривоги» (громко), остальное — канал «Інше». Фильтр «Тільки тривоги»
- * оставляет только тревоги и отбои. Нажатие открывает текст сообщения в приложении.
- * В фоне приложение ничего не опрашивает — только принимает push.
+ * Push от бота (FCM, только data). Каждое сообщение бота в чат приходит с видом kind —
+ * у каждого вида свой канал (звук и важность настраиваются в Android по видам).
+ * key — ключ тревоги: відбій с тем же key заменяет уведомление о тревоге.
+ * silent=1 — тихие часы чата: без звука. Фильтр «Тільки тривоги» оставляет тревоги и відбої.
+ * Нажатие открывает экран по виду. В фоне приложение ничего не опрашивает — только принимает push.
  */
 object Push {
-    const val CH_ALERTS = "alerts"
-    const val CH_OTHER = "other"
+    const val CH_ALERTS = "alerts"        // id старого канала тревог оставлен: его настройки сохраняются
+    private const val CH_OLD_OTHER = "other"
+    /** вид → (канал, название, важность); неизвестный вид — как тревога */
+    private val CHANNELS = listOf(
+        Triple("alert", CH_ALERTS, R.string.ch_alerts) to NotificationManager.IMPORTANCE_HIGH,
+        Triple("clear", "clear", R.string.ch_clear) to NotificationManager.IMPORTANCE_HIGH,
+        Triple("power", "power", R.string.ch_power) to NotificationManager.IMPORTANCE_HIGH,
+        Triple("schedule", "schedule", R.string.ch_schedule) to NotificationManager.IMPORTANCE_DEFAULT,
+        Triple("report", "report", R.string.ch_report) to NotificationManager.IMPORTANCE_LOW,
+        Triple("action", "action", R.string.ch_action) to NotificationManager.IMPORTANCE_DEFAULT,
+    )
+    private fun channelOf(kind: String): String =
+        CHANNELS.firstOrNull { it.first.first == kind }?.first?.second ?: CH_ALERTS
     const val EXTRA_TEXT = "push_text"
     const val EXTRA_KIND = "push_kind"
     private val ALERT_KINDS = setOf("alert", "clear")
@@ -47,12 +59,10 @@ object Push {
 
     fun init(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel(CH_ALERTS, context.getString(R.string.ch_alerts), NotificationManager.IMPORTANCE_HIGH)
-        )
-        nm.createNotificationChannel(
-            NotificationChannel(CH_OTHER, context.getString(R.string.ch_other), NotificationManager.IMPORTANCE_DEFAULT)
-        )
+        CHANNELS.forEach { (c, importance) ->
+            nm.createNotificationChannel(NotificationChannel(c.second, context.getString(c.third), importance))
+        }
+        nm.deleteNotificationChannel(CH_OLD_OTHER)   // до v1.0.5 всё, кроме тревог, шло в один канал
         if (!built || FirebaseApp.getApps(context).isNotEmpty()) return
         FirebaseApp.initializeApp(
             context,
@@ -103,15 +113,21 @@ object Push {
                 .putExtra(EXTRA_KIND, kind),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val n = android.app.Notification.Builder(context, if (kind in ALERT_KINDS) CH_ALERTS else CH_OTHER)
+        val key = data["key"].orEmpty()
+        val n = android.app.Notification.Builder(context, channelOf(kind))
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(android.app.Notification.BigTextStyle().bigText(body))
             .setContentIntent(open)
             .setAutoCancel(true)
+            .setSilent(data["silent"] == "1")
+            .setWhen(System.currentTimeMillis())
+            .setShowWhen(true)
             .build()
-        context.getSystemService(NotificationManager::class.java).notify(id, n)
+        val nm = context.getSystemService(NotificationManager::class.java)
+        // тревога и її відбій — одно место в шторке (тег = ключ тревоги): відбій заменяет тревогу
+        if (key.isNotBlank()) nm.notify(key, 0, n) else nm.notify(id, n)
     }
 }
 

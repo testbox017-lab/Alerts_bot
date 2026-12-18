@@ -23,11 +23,15 @@ HIGH_KINDS = {"alert", "clear"}     # тревоги и відбої — выс�
 TITLE_MAX, BODY_MAX = 100, 1500
 
 
-def payload(msg_id: int, kind: str, text: str, chat: str | None) -> dict[str, str]:
-    """data-сообщение FCM (все значения — строки): первая строка — заголовок, остальное — текст."""
+def payload(msg_id: int, kind: str, text: str, chat: str | None,
+            key: str | None = None, silent: bool = False) -> dict[str, str]:
+    """data-сообщение FCM (все значения — строки): первая строка — заголовок, остальное — текст.
+    key — ключ тревоги: відбій с тем же key заменяет уведомление о тревоге на телефоне;
+    silent — тихие часы чата: уведомление без звука (кроме начала тревоги)."""
     first, _, rest = text.strip().partition("\n")
     return {"id": str(msg_id), "kind": kind, "title": first[:TITLE_MAX],
-            "body": rest.strip()[:BODY_MAX], "chat": chat or ""}
+            "body": rest.strip()[:BODY_MAX], "chat": chat or "",
+            "key": key or "", "silent": "1" if silent else "0"}
 
 
 def _b64(data: bytes) -> str:

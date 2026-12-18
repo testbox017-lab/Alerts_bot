@@ -76,8 +76,12 @@
     <string name="saved">✅ Сохранено. Итог отправлен в чат.</string>
     <string name="bio_failed">Изменение не подтверждено.</string>
     <string name="err_rejected">Бот не принял изменение (%1$s).</string>
-    <string name="ch_alerts">Тревоги и отбои</string>
-    <string name="ch_other">Свет, сводка, другое</string>
+    <string name="ch_alerts">Тревоги</string>
+    <string name="ch_clear">Отбои</string>
+    <string name="ch_power">Свет: напоминания</string>
+    <string name="ch_schedule">Графики: обновления и предупреждения</string>
+    <string name="ch_report">Сводки и статистика</string>
+    <string name="ch_action">Действия и проверки</string>
     <string name="only_alerts">Уведомлять только о тревогах и отбоях</string>
     <string name="notif_settings">🔔 Настройки уведомлений (выключить, звук)</string>
     <string name="lang_button">🌐 Язык</string>
