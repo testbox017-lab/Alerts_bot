@@ -38,6 +38,7 @@ object Push {
     const val CH_ALERTS = "alerts"
     const val CH_OTHER = "other"
     const val EXTRA_TEXT = "push_text"
+    const val EXTRA_KIND = "push_kind"
     private val ALERT_KINDS = setOf("alert", "clear")
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -98,7 +99,8 @@ object Push {
             context, id,
             Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(EXTRA_TEXT, listOf(title, body).filter { it.isNotBlank() }.joinToString("\n")),
+                .putExtra(EXTRA_TEXT, listOf(title, body).filter { it.isNotBlank() }.joinToString("\n"))
+                .putExtra(EXTRA_KIND, kind),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val n = android.app.Notification.Builder(context, if (kind in ALERT_KINDS) CH_ALERTS else CH_OTHER)

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -80,19 +81,19 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
-    /** Текст сообщения из нажатого push — показываем поверх экрана. */
-    private val pushText = mutableStateOf<String?>(null)
+    /** Нажатый push: его текст (карточкой сверху) и вид (какую вкладку открыть). */
+    private val pushText = mutableStateOf<Opened?>(null)
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra(Push.EXTRA_TEXT)?.let { pushText.value = it }
+        opened(intent)?.let { pushText.value = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) pushText.value = intent.getStringExtra(Push.EXTRA_TEXT)
+        if (savedInstanceState == null) pushText.value = opened(intent)
         val prefs = Prefs(this)
         setContent {
             val ctx = LocalContext.current
@@ -195,7 +196,7 @@ private enum class Tab(val icon: String, val label: Int) {
 }
 
 @Composable
-fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<String?>, onUnlink: () -> Unit) {
+fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.Summary) }
     var reload by remember { mutableIntStateOf(0) }
 
@@ -205,15 +206,9 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<String?>, onUnlink
         notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         runCatching { Push.register(api) }
     }
-    pushText.value?.let { text ->
-        LaunchedEffect(text) { tab = Tab.Feed }
-        AlertDialog(
-            onDismissRequest = { pushText.value = null },
-            title = { Text(stringResource(R.string.push_title)) },
-            text = { SelectionContainer { Text(text) } },
-            confirmButton = { TextButton(onClick = { pushText.value = null }) { Text(stringResource(R.string.ok)) } },
-        )
-    }
+    // Нажали на push — открываем его экран: тревоги/відбій → «Тривоги», свет/график → «Світло», остальное → лента.
+    val opened = pushText.value
+    LaunchedEffect(opened) { if (opened != null) { tab = tabFor(opened.kind); reload++ } }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -233,7 +228,20 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<String?>, onUnlink
             }
         },
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            opened?.let { o ->
+                // текст уведомления — карточкой над экраном, ✕ убирает
+                Card(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
+                    Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                            Text(stringResource(R.string.push_title), style = MaterialTheme.typography.labelMedium)
+                            SelectionContainer { Text(o.text) }
+                        }
+                        TextButton(onClick = { pushText.value = null }) { Text("✕") }
+                    }
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
             when (tab) {
                 Tab.Summary -> SummaryTab(api, reload, onUnlink)
                 Tab.Alerts -> AlertsTab(api, reload, onUnlink)
@@ -242,8 +250,22 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<String?>, onUnlink
                 Tab.Feed -> FeedTab(api, reload, onUnlink)
                 Tab.More -> MoreTab(api, prefs, reload, onUnlink)
             }
+            }
         }
     }
+}
+
+/** Что открыть по нажатому push. */
+data class Opened(val text: String, val kind: String)
+
+fun opened(intent: Intent): Opened? =
+    intent.getStringExtra(Push.EXTRA_TEXT)?.let { Opened(it, intent.getStringExtra(Push.EXTRA_KIND) ?: "alert") }
+
+/** Вкладка для вида сообщения (виды — bot/applink.py KINDS). */
+private fun tabFor(kind: String): Tab = when (kind) {
+    "alert", "clear" -> Tab.Alerts
+    "power", "schedule" -> Tab.Power
+    else -> Tab.Feed
 }
 
 /** Загружает данные при открытии вкладки и по кнопке «Оновити», показывает ошибки. */
@@ -404,7 +426,12 @@ fun FeedTab(api: Api, reload: Int, onUnlink: () -> Unit) {
             Page { Text(stringResource(R.string.feed_empty)) }
         } else {
             val list = (0 until items.length()).map { items.getJSONObject(it) }
-            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // как в Telegram: новые снизу, лента открывается на последнем (API отдаёт от новых к старым)
+            LazyColumn(
+                reverseLayout = true,
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+            ) {
                 items(list, key = { it.optLong("id") }) { m ->
                     val ts = java.time.Instant.ofEpochMilli((m.optDouble("ts") * 1000).toLong())
                         .atZone(ZoneId.of("Europe/Kyiv")).format(FEED_TIME)
