@@ -217,6 +217,21 @@ class DB:
         self.c.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (key, value))
         self.c.commit()
 
+    # ----- сообщения, которые бот должен удалить позже (QR-коды /app add) -----
+    # Хранятся в settings, чтобы удаление не терялось при перезапуске/деплое.
+    def del_queue(self) -> list[tuple[int, int, float]]:
+        try:
+            return [(int(c), int(m), float(t)) for c, m, t in json.loads(self.setting("delete_queue") or "[]")]
+        except (ValueError, TypeError):
+            return []
+
+    def del_add(self, chat_id: int, message_id: int, due: float):
+        q = [x for x in self.del_queue() if x[:2] != (chat_id, message_id)] + [(chat_id, message_id, due)]
+        self.set_setting("delete_queue", json.dumps(q))
+
+    def del_done(self, chat_id: int, message_id: int):
+        self.set_setting("delete_queue", json.dumps([x for x in self.del_queue() if x[:2] != (chat_id, message_id)]))
+
     # ----- кэш графиков из источников -----
     def sched_get(self, power: str, queue: str) -> dict[str, list]:
         return {d: json.loads(iv) for d, iv in self.c.execute(

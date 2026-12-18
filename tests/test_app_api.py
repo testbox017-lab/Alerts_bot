@@ -254,3 +254,31 @@ def test_app_list_text(monkeypatch):
     assert "/app add" in main.app_list_text(-1, None)
     add_device(db, name="Pixel")
     assert "Pixel" in main.app_list_text(-1, None) and "ще не підключався" in main.app_list_text(-1, None)
+
+
+def test_qr_delete_survives_restart(monkeypatch):
+    """QR-код удаляется и после перезапуска бота: очередь удалений лежит в базе."""
+    db = DB(":memory:")
+    db.del_add(-1, 10, 100.0)
+    db.del_add(-1, 11, 200.0)
+    db.del_add(-1, 10, 150.0)          # тот же message_id — заменяет, не дублирует
+    assert db.del_queue() == [(-1, 11, 200.0), (-1, 10, 150.0)]
+
+    deleted = []
+
+    class FakeBot:
+        async def delete_message(self, chat_id, message_id):
+            deleted.append((chat_id, message_id))
+            if message_id == 11:
+                raise RuntimeError("message to delete not found")
+
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "bot", FakeBot(), raising=False)
+
+    async def run():
+        main.resume_deletes()           # как при запуске: срок уже прошёл — удаляем сразу
+        await asyncio.gather(*list(main._bg_tasks))
+
+    asyncio.run(run())
+    assert sorted(deleted) == [(-1, 10), (-1, 11)]
+    assert db.del_queue() == []         # ошибка удаления тоже убирает запись

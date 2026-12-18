@@ -2130,12 +2130,26 @@ async def cb_check(c: CallbackQuery):
 
 
 # ---------- Android-приложение (/app) ----------
-async def delete_later(chat_id: int, message_id: int, delay: float):
-    await asyncio.sleep(delay)
+async def delete_later(chat_id: int, message_id: int, due: float):
+    """Удалить сообщение бота в момент due. Очередь лежит в базе (DB.del_queue): если бот
+    перезапустился раньше (деплой), resume_deletes при запуске доделает удаление."""
+    await asyncio.sleep(max(0.0, due - time.time()))
     try:
         await bot.delete_message(chat_id, message_id)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 — уже удалено руками, старше 48 ч и т. п.
         log.info("не удалось удалить сообщение %s в %s: %s", message_id, chat_id, e)
+    db.del_done(chat_id, message_id)
+
+
+def schedule_delete(chat_id: int, message_id: int, due: float):
+    t = asyncio.create_task(delete_later(chat_id, message_id, due))
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+
+
+def resume_deletes():
+    for chat_id, message_id, due in db.del_queue():
+        schedule_delete(chat_id, message_id, due)
 
 
 def app_list_text(chat_id: int, lang: str | None) -> str:
@@ -2174,9 +2188,9 @@ async def cmd_app(m: Message, command: CommandObject):
         png = applink.qr_png(applink.link_uri(token, config.API_PUBLIC_URL))
         msg = await m.answer_photo(BufferedInputFile(png, "app_link.png"),
                                    caption=T(lang, "app_qr", name=name, min=applink.QR_TTL // 60))
-        t = asyncio.create_task(delete_later(m.chat.id, msg.message_id, applink.QR_TTL))
-        _bg_tasks.add(t)
-        t.add_done_callback(_bg_tasks.discard)
+        due = time.time() + applink.QR_TTL
+        db.del_add(m.chat.id, msg.message_id, due)
+        schedule_delete(m.chat.id, msg.message_id, due)
         return
     if verb == "list":
         return await reply(m, app_list_text(m.chat.id, lang))
@@ -2328,6 +2342,7 @@ async def main():
     http = aiohttp.ClientSession()
     await set_commands()
     app_chats.update(db.app_chats())
+    resume_deletes()   # QR-коды, которые не успели удалить до перезапуска
     api_runner = await api.start(api_deps(), config.API_HOST, config.API_PORT) if config.API_PORT else None
     loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop, selfcheck_loop]
     tasks = [asyncio.create_task(supervise(f)) for f in loops]
