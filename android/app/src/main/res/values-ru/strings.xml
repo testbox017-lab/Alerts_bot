@@ -19,6 +19,10 @@
     <string name="tab_settings">Ещё</string>
 
     <string name="refresh">🔄 Обновить</string>
+    <string name="exit">🚪</string>
+    <string name="exit_title">Выход</string>
+    <string name="exit_close">✖ Закрыть приложение (уведомления будут приходить)</string>
+    <string name="exit_logout">🔓 Выйти из аккаунта (отключить телефон от бота)</string>
     <string name="loading">Загрузка…</string>
     <string name="alerts_now">🚨 Тревоги сейчас</string>
     <string name="power_now">💡 Свет</string>
