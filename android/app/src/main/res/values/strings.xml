@@ -106,4 +106,6 @@
     <string name="widget_off">🔌 Черга %1$s: без світла до %2$s</string>
     <string name="widget_next">💡 Черга %1$s: відключення %2$s–%3$s</string>
     <string name="widget_on">💡 Черга %1$s: відключень не заплановано</string>
+    <string name="widget_title">🚨 Тривоги і 💡 світло</string>
+    <string name="widget_loading">Оновлення…</string>
 </resources>

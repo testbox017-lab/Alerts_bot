@@ -106,4 +106,6 @@
     <string name="widget_off">🔌 Очередь %1$s: без света до %2$s</string>
     <string name="widget_next">💡 Очередь %1$s: отключение %2$s–%3$s</string>
     <string name="widget_on">💡 Очередь %1$s: отключений не запланировано</string>
+    <string name="widget_title">🚨 Тревоги и 💡 свет</string>
+    <string name="widget_loading">Обновление…</string>
 </resources>
