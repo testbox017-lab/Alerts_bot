@@ -16,9 +16,27 @@ import java.time.format.DateTimeFormatter
 /**
  * Виджет главного экрана: тревоги в областях чата и свет по всем очередям.
  * Обновляется: системой раз в 30 мин (updatePeriodMillis), при открытии приложения и после push
- * (после тревоги/відбою — сразу, после остального — не чаще раза в 5 мин). Своих таймеров нет.
+ * (после тревоги/відбою — сразу, после остального — не чаще раза в 5 мин), а также по нажатию
+ * на строку «🔄 оновлено HH:mm». Своих таймеров нет.
  */
 class AlertsWidget : AppWidgetProvider() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == Widget.ACTION_REFRESH) {
+            // нажали «🔄 оновлено…» — показываем «Оновлення…» и сразу берём свежие данные
+            val done = goAsync()
+            Push.scope.launch {
+                try {
+                    Widget.showLoading(context)
+                    Widget.refresh(context)
+                } finally {
+                    done.finish()
+                }
+            }
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         val done = goAsync()
         Push.scope.launch {
@@ -32,6 +50,7 @@ class AlertsWidget : AppWidgetProvider() {
 }
 
 object Widget {
+    const val ACTION_REFRESH = "ua.alertsvitlo.app.WIDGET_REFRESH"
     private const val MIN_GAP_MS = 5 * 60 * 1000L
     private val HM = DateTimeFormatter.ofPattern("HH:mm")
 
@@ -50,6 +69,16 @@ object Widget {
     /** Открыли приложение — обновить виджет, если он есть. */
     fun onAppOpen(context: Context) {
         if (ids(context).isNotEmpty()) Push.scope.launch { refresh(context) }
+    }
+
+    /** Пока идёт запрос после нажатия — в строке времени «🔄 Оновлення…». */
+    fun showLoading(context: Context) {
+        val ids = ids(context)
+        if (ids.isEmpty()) return
+        val views = RemoteViews(context.packageName, R.layout.widget).apply {
+            setTextViewText(R.id.w_time, "🔄 " + context.getString(R.string.widget_loading))
+        }
+        AppWidgetManager.getInstance(context).partiallyUpdateAppWidget(ids, views)
     }
 
     suspend fun refresh(context: Context) {
@@ -74,11 +103,18 @@ object Widget {
             context, 0, Intent(context, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val again = PendingIntent.getBroadcast(
+            context, 1,
+            Intent(context, AlertsWidget::class.java).setAction(ACTION_REFRESH),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val views = RemoteViews(context.packageName, R.layout.widget).apply {
             setTextViewText(R.id.w_alerts, alerts)
             setTextViewText(R.id.w_power, power)
-            setTextViewText(R.id.w_time, time)
+            setTextViewText(R.id.w_time, context.getString(R.string.widget_updated, time))
             setOnClickPendingIntent(R.id.w_root, open)
+            // строка времени — своя кнопка: обновить, а не открыть приложение
+            setOnClickPendingIntent(R.id.w_time, again)
         }
         AppWidgetManager.getInstance(context).updateAppWidget(ids, views)
     }

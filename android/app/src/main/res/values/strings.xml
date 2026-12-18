@@ -107,6 +107,7 @@
     <string name="widget_next">💡 Черга %1$s: відключення %2$s–%3$s</string>
     <string name="widget_on">💡 Черга %1$s: відключень не заплановано</string>
     <string name="widget_title">🚨 Тривоги і 💡 світло</string>
+    <string name="widget_updated">🔄 оновлено %1$s · натисніть, щоб оновити</string>
     <string name="widget_loading">Оновлення…</string>
     <string name="update_checking">🔎 Перевіряю, чи є нова версія…</string>
     <string name="update_progress">%1$s з %2$s МБ · %3$d%%</string>

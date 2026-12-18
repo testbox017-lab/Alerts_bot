@@ -107,6 +107,7 @@
     <string name="widget_next">💡 Очередь %1$s: отключение %2$s–%3$s</string>
     <string name="widget_on">💡 Очередь %1$s: отключений не запланировано</string>
     <string name="widget_title">🚨 Тревоги и 💡 свет</string>
+    <string name="widget_updated">🔄 обновлено %1$s · нажмите, чтобы обновить</string>
     <string name="widget_loading">Обновление…</string>
     <string name="update_checking">🔎 Проверяю, есть ли новая версия…</string>
     <string name="update_progress">%1$s из %2$s МБ · %3$d%%</string>
