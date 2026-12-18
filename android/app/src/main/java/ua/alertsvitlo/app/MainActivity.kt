@@ -3,6 +3,7 @@
 package ua.alertsvitlo.app
 
 import android.app.LocaleManager
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -104,8 +105,12 @@ class MainActivity : ComponentActivity() {
                     if (linked) {
                         val api = remember(linked) { Api(prefs.url, prefs.token) }
                         MainScreen(api, prefs, pushText) {
+                            // выход из аккаунта: бот забывает push-токен, на телефоне — ни токена, ни уведомлений;
+                            // push, пришедший после выхода, не показывается (Push.show проверяет prefs.linked)
                             Push.scope.launch { Push.unregister(api) }
                             prefs.clear()
+                            pushText.value = null
+                            ctx.getSystemService(NotificationManager::class.java).cancelAll()
                             linked = false
                         }
                     } else {
@@ -208,12 +213,45 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
     }
     // Нажали на push — открываем его экран: тревоги/відбій → «Тривоги», свет/график → «Світло», остальное → лента.
     val opened = pushText.value
+    var askExit by remember { mutableStateOf(false) }
+    var askLogout by remember { mutableStateOf(false) }
+    val activity = LocalContext.current as? android.app.Activity
+    if (askExit) {
+        // «Закрити» — только убрать приложение с экрана (push приходят дальше);
+        // «Вийти з акаунта» — отвязать телефон от бота, нужен новый QR
+        AlertDialog(
+            onDismissRequest = { askExit = false },
+            title = { Text(stringResource(R.string.exit_title)) },
+            text = {
+                Column {
+                    TextButton(modifier = Modifier.fillMaxWidth(), onClick = { askExit = false; activity?.finishAndRemoveTask() }) {
+                        Text(stringResource(R.string.exit_close))
+                    }
+                    TextButton(modifier = Modifier.fillMaxWidth(), onClick = { askExit = false; askLogout = true }) {
+                        Text(stringResource(R.string.exit_logout))
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { askExit = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    if (askLogout) {
+        AlertDialog(
+            onDismissRequest = { askLogout = false },
+            text = { Text(stringResource(R.string.unlink_confirm)) },
+            confirmButton = { TextButton(onClick = { askLogout = false; onUnlink() }) { Text(stringResource(R.string.yes)) } },
+            dismissButton = { TextButton(onClick = { askLogout = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
     LaunchedEffect(opened) { if (opened != null) { tab = tabFor(opened.kind); reload++ } }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(tab.label)) },
-                actions = { TextButton(onClick = { reload++ }) { Text(stringResource(R.string.refresh)) } },
+                actions = {
+                    TextButton(onClick = { reload++ }) { Text(stringResource(R.string.refresh)) }
+                    TextButton(onClick = { askExit = true }) { Text(stringResource(R.string.exit)) }
+                },
             )
         },
         bottomBar = {
