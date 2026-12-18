@@ -43,8 +43,8 @@
     <string name="check_updates">🔄 Проверить обновления</string>
     <string name="update_none">Установлена последняя версия.</string>
     <string name="update_building">Новая версия ещё собирается, проверьте через 3–5 минут.</string>
-    <string name="update_found">Доступна версия %1$s. Скачать и установить?</string>
-    <string name="update_downloading">Скачиваю обновление…</string>
+    <string name="update_found">Установлена %1$s, доступна версия %2$s. Скачать и установить?</string>
+    <string name="update_downloading">⬇ Скачиваю версию %1$s…</string>
     <string name="update_failed">Не удалось проверить обновления: %1$s</string>
     <string name="update_allow">Разрешите устанавливать приложения из «Тревоги и свет» и нажмите ещё раз.</string>
     <string name="install">Установить</string>
@@ -108,4 +108,11 @@
     <string name="widget_on">💡 Очередь %1$s: отключений не запланировано</string>
     <string name="widget_title">🚨 Тревоги и 💡 свет</string>
     <string name="widget_loading">Обновление…</string>
+    <string name="update_checking">🔎 Проверяю, есть ли новая версия…</string>
+    <string name="update_progress">%1$s из %2$s МБ · %3$d%%</string>
+    <string name="update_progress_nototal">Скачано %1$s МБ</string>
+    <string name="update_installing">✅ Скачано и проверено, открываю установку…</string>
+    <string name="update_installer_open">📦 Подтвердите установку в окне Android. Настройки и подключение сохранятся.</string>
+    <string name="update_bad_file">⚠ Файл повреждён (не совпал SHA-256). Попробуйте ещё раз.</string>
+    <string name="update_dl_failed">Не удалось скачать обновление: %1$s</string>
 </resources>
