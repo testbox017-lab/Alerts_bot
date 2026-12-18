@@ -39,6 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -62,6 +63,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -83,7 +85,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     var linked by remember { mutableStateOf(prefs.linked) }
                     if (linked) {
-                        MainScreen(Api(prefs.url, prefs.token)) { prefs.clear(); linked = false }
+                        MainScreen(Api(prefs.url, prefs.token), prefs) { prefs.clear(); linked = false }
                     } else {
                         LinkScreen(prefs) { linked = true }
                     }
@@ -172,7 +174,7 @@ private enum class Tab(val icon: String, val label: Int) {
 }
 
 @Composable
-fun MainScreen(api: Api, onUnlink: () -> Unit) {
+fun MainScreen(api: Api, prefs: Prefs, onUnlink: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.Summary) }
     var reload by remember { mutableIntStateOf(0) }
     Scaffold(
@@ -201,7 +203,7 @@ fun MainScreen(api: Api, onUnlink: () -> Unit) {
                 Tab.Power -> PowerTab(api, reload, onUnlink)
                 Tab.Map -> MapTab(api, reload, onUnlink)
                 Tab.Feed -> FeedTab(api, reload, onUnlink)
-                Tab.More -> MoreTab(api, reload, onUnlink)
+                Tab.More -> MoreTab(api, prefs, reload, onUnlink)
             }
         }
     }
@@ -241,6 +243,8 @@ fun errText(ctx: android.content.Context, e: Throwable): String = when (e) {
     is ApiError.Network -> ctx.getString(R.string.err_network, e.message)
     is ApiError.BadToken -> ctx.getString(R.string.err_token)
     is ApiError.Server -> ctx.getString(R.string.err_server, e.code)
+    is ApiError.ReadOnly -> ctx.getString(R.string.edit_readonly, "…")
+    is ApiError.Rejected -> ctx.getString(R.string.err_rejected, e.error)
     else -> e.message ?: e.javaClass.simpleName
 }
 
@@ -375,18 +379,42 @@ fun FeedTab(api: Api, reload: Int, onUnlink: () -> Unit) {
 }
 
 @Composable
-fun MoreTab(api: Api, reload: Int, onUnlink: () -> Unit) {
+fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var updStatus by remember { mutableStateOf<String?>(null) }
     var found by remember { mutableStateOf<Updater.Check.Found?>(null) }
     var askUnlink by remember { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var saved by remember { mutableIntStateOf(0) }
+    var bio by remember { mutableStateOf(prefs.confirmBio) }
 
-    Loader("more$reload", onUnlink, { api.me() to api.settings() }) { (me, st) ->
+    BackHandler(enabled = editing) { editing = false }
+    if (editing) {
+        EditSettings(api, prefs, onUnlink) { msg ->
+            editing = false
+            updStatus = msg
+            saved++
+        }
+        return
+    }
+
+    Loader("more$reload/$saved", onUnlink, { api.me() to api.settings() }) { (me, st) ->
         Page {
             val chat = me.optJSONObject("chat")
             Text(stringResource(R.string.device, me.optString("device"), chat?.str("title") ?: chat?.optString("id") ?: ""))
-            TextCard(stringResource(R.string.settings_title), st.optString("text"), stringResource(R.string.settings_hint))
+            TextCard(stringResource(R.string.settings_title), st.optString("text"))
+            if (me.optString("level") == "full") {
+                Button(modifier = Modifier.fillMaxWidth(), onClick = { updStatus = null; editing = true }) {
+                    Text(stringResource(R.string.edit_settings))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.bio_toggle), Modifier.weight(1f))
+                    Switch(checked = bio, onCheckedChange = { bio = it; prefs.confirmBio = it })
+                }
+            } else {
+                Text(stringResource(R.string.edit_readonly, me.optString("device")), style = MaterialTheme.typography.bodySmall)
+            }
             HorizontalDivider()
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
                 updStatus = ctx.getString(R.string.loading)

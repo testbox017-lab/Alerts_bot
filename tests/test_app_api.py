@@ -282,3 +282,97 @@ def test_qr_delete_survives_restart(monkeypatch):
     asyncio.run(run())
     assert sorted(deleted) == [(-1, 10), (-1, 11)]
     assert db.del_queue() == []         # ошибка удаления тоже убирает запись
+
+
+# ---------- изменение настроек из приложения (этап 5) ----------
+
+def post(deps, path, token, body):
+    async def go():
+        client = TestClient(TestServer(api.make_app(deps)))
+        await client.start_server()
+        try:
+            r = await client.post(path, headers={"Authorization": f"Bearer {token}"},
+                                  data=body if isinstance(body, str) else None,
+                                  json=None if isinstance(body, str) else body)
+            return r.status, await r.json()
+        finally:
+            await client.close()
+    return asyncio.run(go())
+
+
+def test_settings_fields_validation():
+    db = make_db()
+    sub = db.get(-1)
+    f = main.settings_fields(sub, {"oblasts": [CH, KY], "remind": 30, "remind_up": 0,
+                                   "summary": "8:00", "quiet": "23-7", "mute": ["urban_fights", "air_raid"],
+                                   "power": {"chernihiv": ["2.1", "1.1", "1.1"], "kyiv": ["3.2"]}})
+    assert f["oblast"] == f"{CH},{KY}" and f["remind"] == 30 and f["remind_up"] == 0
+    assert f["summary"] == "08:00" and f["quiet"] == "23:00-07:00"
+    assert f["mute"] == "air_raid,urban_fights"            # порядок как у кнопок
+    assert f["power"] == "chernihiv,kyiv" and f["queue"] == "chernihiv:1.1,chernihiv:2.1,kyiv:3.2"
+    assert main.settings_fields(sub, {"summary": None, "quiet": None}) == {"summary": None, "quiet": None}
+    assert main.settings_fields(sub, {"oblasts": []}) == {"oblast": None, "raion": None}
+    bad = [({"oblasts": ["Марс"]}, "bad_oblasts"), ({"oblasts": [CH] * 2}, "bad_oblasts"),
+           ({"oblasts": main.OBLASTS[:6]}, "bad_oblasts"), ({"remind": 500}, "bad_remind"),
+           ({"remind_up": "5"}, "bad_remind_up"), ({"remind": True}, "bad_remind"),
+           ({"summary": "25:99"}, "bad_summary"), ({"mute": ["drones"]}, "bad_mute"),
+           ({"power": {"nowhere": ["1"]}}, "bad_power"), ({"power": {"chernihiv": []}}, "bad_power"),
+           ({"power": {"chernihiv": ["1;DROP"]}}, "bad_power"), ({"lang": "en"}, "bad_field")]
+    for body, code in bad:
+        try:
+            main.settings_fields(sub, body)
+        except ValueError as e:
+            assert str(e) == code, body
+        else:
+            raise AssertionError(body)
+
+
+def test_settings_post_needs_full_level():
+    db = make_db()
+    token = add_device(db)
+    seen = []
+
+    async def change(sub, body, device):
+        seen.append((sub.chat_id, body, device))
+        db.update(sub.chat_id, remind=body["remind"])
+        return db.get(sub.chat_id)
+
+    deps = make_deps(db)
+    deps.change = change
+    status, body = post(deps, "/api/v1/settings", token, {"remind": 45})
+    assert (status, body) == (403, {"error": "read_only"}) and not seen
+    assert db.app_level(-1, "Телефон", "full") and not db.app_level(-1, "Нема", "full")
+    status, body = post(deps, "/api/v1/settings", token, {"remind": 45})
+    assert status == 200 and body["remind"] == 45 and seen == [(-1, {"remind": 45}, "Телефон")]
+    assert post(deps, "/api/v1/settings", token, "{не json")[0] == 400
+
+
+def test_app_change_applies_and_reports(monkeypatch):
+    db = make_db()
+    sent = []
+
+    async def fake_send(chat_id, text):
+        sent.append((chat_id, text))
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "send", fake_send)
+    new = asyncio.run(main.app_change(db.get(-1), {"remind": 15, "quiet": "22:00-07:00"}, "POCO"))
+    assert new.remind == 15 and new.quiet == "22:00-07:00"
+    assert len(sent) == 1 and sent[0][0] == -1 and sent[0][1].startswith("📱 З додатку «POCO»")
+    asyncio.run(main.app_change(new, {}, "POCO"))       # без изменений — сообщения нет
+    assert len(sent) == 1
+
+
+def test_options_and_queues():
+    db = make_db()
+    token = add_device(db)
+    deps = make_deps(db)
+    deps.options = main.app_options
+
+    async def queues(src):
+        return ["1.1", "1.2"]
+    deps.queues = queues
+    status, _, body = call(deps, "/api/v1/options", token)
+    assert status == 200 and len(body["oblasts"]) == len(main.OBLASTS) and body["max"]["queues"] == 5
+    assert 0 in body["remind"] and body["types"][0]["id"] == "air_raid"
+    assert call(deps, "/api/v1/queues?src=chernihiv", token)[2] == {"src": "chernihiv", "queues": ["1.1", "1.2"]}
+    assert call(deps, "/api/v1/queues?src=nowhere", token)[0] == 400
