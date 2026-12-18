@@ -19,6 +19,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("bio", true)
         set(v) = sp.edit().putBoolean("bio", v).apply()
 
+    /** Показывать push только о тревогах и отбоях. */
+    var onlyAlerts: Boolean
+        get() = sp.getBoolean("only_alerts", false)
+        set(v) = sp.edit().putBoolean("only_alerts", v).apply()
+
     val linked: Boolean get() = url.isNotBlank() && token.isNotBlank()
 
     /** Отключить телефон: адрес и токен забываем, настройку подтверждения оставляем. */

@@ -50,6 +50,7 @@ class Deps:
     options: Callable[[str | None], dict] = lambda lang: {}
     queues: Callable[[str], Awaitable[list[str]]] | None = None
     change: Callable[[Sub, dict, str], Awaitable[Sub]] | None = None
+    push_on: bool = False            # на сервере задан ключ Firebase
     version: str = "dev"
     now: Callable[[], datetime] = lambda: datetime.now(TZ)
 
@@ -175,7 +176,7 @@ async def h_me(request: web.Request):
     deps: Deps = request.app[DEPS]
     dev, sub = request["device"], request["sub"]
     return web.json_response({
-        "api": API_VERSION, "version": deps.version,
+        "api": API_VERSION, "version": deps.version, "push": deps.push_on,
         "device": dev["name"], "level": dev["level"],
         "chat": {"id": sub.chat_id, "title": sub.title}, "lang": i18n.norm(sub.lang),
     })
@@ -256,6 +257,19 @@ async def h_queues(request: web.Request):
     return web.json_response({"src": src, "queues": await deps.queues(src)})
 
 
+async def h_fcm(request: web.Request):
+    """Телефон сообщает свой токен FCM (null — не присылать push, например при выходе)."""
+    deps: Deps = request.app[DEPS]
+    try:
+        token = (await request.json()).get("token")
+    except (ValueError, AttributeError):
+        return _err(400, "bad_json")
+    if token is not None and (not isinstance(token, str) or not 20 <= len(token) <= 4096):
+        return _err(400, "bad_token_format")
+    deps.db.app_fcm(request["device"]["id"], token)
+    return web.json_response({"ok": True, "push": deps.push_on})
+
+
 async def h_settings_post(request: web.Request):
     deps: Deps = request.app[DEPS]
     dev, sub = request["device"], request["sub"]
@@ -303,6 +317,7 @@ def make_app(deps: Deps) -> web.Application:
     app.router.add_get("/api/v1/settings", h_settings)
     app.router.add_post("/api/v1/settings", h_settings_post)
     app.router.add_get("/api/v1/options", h_options)
+    app.router.add_post("/api/v1/fcm", h_fcm)
     app.router.add_get("/api/v1/queues", h_queues)
     app.router.add_get("/api/v1/messages", h_messages)
     app.router.add_get("/api/v1/map.png", h_map)

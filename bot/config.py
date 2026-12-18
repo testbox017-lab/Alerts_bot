@@ -75,6 +75,9 @@ HEALTHCHECK_INTERVAL = max(30, int(os.environ.get("HEALTHCHECK_INTERVAL", "60"))
 API_PORT = int(os.environ.get("API_PORT", "0") or 0)
 API_HOST = os.environ.get("API_HOST", "0.0.0.0").strip() or "0.0.0.0"
 API_PUBLIC_URL = os.environ.get("API_PUBLIC_URL", "").strip().rstrip("/")
+# Push в приложение через Firebase: путь к ключу сервисного аккаунта (JSON) внутри контейнера,
+# например /data/fcm-key.json. Пусто — push выключен (лента в приложении работает и без него).
+FCM_KEY_FILE = os.environ.get("FCM_KEY_FILE", "").strip()
 
 # Версия для проверки связи (/ping): коммит и дата сборки. В Docker-образ их кладёт
 # GitHub Actions (build-args GIT_SHA, BUILD_DATE); локально — «dev».

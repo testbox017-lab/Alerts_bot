@@ -34,8 +34,29 @@ jobs:
       - uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
+      - name: Firebase config (push)
+        env:
+          GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GS" ]; then
+            echo "::warning::Нет секрета GOOGLE_SERVICES_JSON — приложение собирается без push."
+            exit 0
+          fi
+          printf '%s' "$GS" > "$RUNNER_TEMP/gs.json"
+          c='.client[] | select(.client_info.android_client_info.package_name == "ua.alertsvitlo.app")'
+          app=$(jq -r "$c | .client_info.mobilesdk_app_id" "$RUNNER_TEMP/gs.json")
+          key=$(jq -r "$c | .api_key[0].current_key" "$RUNNER_TEMP/gs.json")
+          proj=$(jq -r .project_info.project_id "$RUNNER_TEMP/gs.json")
+          sender=$(jq -r .project_info.project_number "$RUNNER_TEMP/gs.json")
+          rm -f "$RUNNER_TEMP/gs.json"
+          if [ -z "$app" ] || [ "$app" = null ]; then
+            echo "::error::В google-services.json нет приложения ua.alertsvitlo.app"
+            exit 1
+          fi
+          echo "::add-mask::$key"
+          echo "FCM_ARGS=-PfcmAppId=$app -PfcmApiKey=$key -PfcmProjectId=$proj -PfcmSenderId=$sender" >> "$GITHUB_ENV"
       - name: Build debug APK
-        run: gradle -p android assembleDebug --stacktrace
+        run: gradle -p android assembleDebug $FCM_ARGS --stacktrace
       - uses: actions/upload-artifact@v5
         with:
           name: alerts-svitlo-debug
@@ -93,6 +114,28 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
+      - name: Firebase config (push)
+        if: steps.keys.outputs.ok == '1'
+        env:
+          GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -z "$GS" ]; then
+            echo "::warning::Нет секрета GOOGLE_SERVICES_JSON — приложение собирается без push."
+            exit 0
+          fi
+          printf '%s' "$GS" > "$RUNNER_TEMP/gs.json"
+          c='.client[] | select(.client_info.android_client_info.package_name == "ua.alertsvitlo.app")'
+          app=$(jq -r "$c | .client_info.mobilesdk_app_id" "$RUNNER_TEMP/gs.json")
+          key=$(jq -r "$c | .api_key[0].current_key" "$RUNNER_TEMP/gs.json")
+          proj=$(jq -r .project_info.project_id "$RUNNER_TEMP/gs.json")
+          sender=$(jq -r .project_info.project_number "$RUNNER_TEMP/gs.json")
+          rm -f "$RUNNER_TEMP/gs.json"
+          if [ -z "$app" ] || [ "$app" = null ]; then
+            echo "::error::В google-services.json нет приложения ua.alertsvitlo.app"
+            exit 1
+          fi
+          echo "::add-mask::$key"
+          echo "FCM_ARGS=-PfcmAppId=$app -PfcmApiKey=$key -PfcmProjectId=$proj -PfcmSenderId=$sender" >> "$GITHUB_ENV"
       - name: Build release APK
         if: steps.keys.outputs.ok == '1'
         env:
@@ -103,7 +146,7 @@ jobs:
         run: |
           export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
           echo "$KS" | base64 -d > "$ANDROID_KEYSTORE_FILE"
-          gradle -p android assembleRelease -PappVersion=${{ steps.ver.outputs.version }} --stacktrace
+          gradle -p android assembleRelease -PappVersion=${{ steps.ver.outputs.version }} $FCM_ARGS --stacktrace
           rm -f "$ANDROID_KEYSTORE_FILE"
           v=${{ steps.ver.outputs.version }}
           mkdir -p out

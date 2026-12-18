@@ -1,0 +1,95 @@
+"""Push-уведомления в Android-приложение через Firebase Cloud Messaging (HTTP v1).
+
+Включается переменной FCM_KEY_FILE — путь к ключу сервисного аккаунта Firebase (JSON) внутри
+контейнера, например /data/fcm-key.json. Без неё push выключен, лента приложения работает.
+
+Токен доступа Google получаем сами (JWT, подписанный ключом сервисного аккаунта, RS256),
+без google-auth: нужен только пакет cryptography. Сообщения — только data (без notification):
+как показать уведомление, решает приложение (каналы, фильтр «Тільки тривоги»).
+"""
+
+import base64
+import json
+import logging
+import time
+
+import aiohttp
+
+log = logging.getLogger("bot.push")
+
+SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
+API = "https://fcm.googleapis.com/v1/projects/{project}/messages:send"
+HIGH_KINDS = {"alert", "clear"}     # тревоги и відбої — высокий приоритет (будят телефон в Doze)
+TITLE_MAX, BODY_MAX = 100, 1500
+
+
+def payload(msg_id: int, kind: str, text: str, chat: str | None) -> dict[str, str]:
+    """data-сообщение FCM (все значения — строки): первая строка — заголовок, остальное — текст."""
+    first, _, rest = text.strip().partition("\n")
+    return {"id": str(msg_id), "kind": kind, "title": first[:TITLE_MAX],
+            "body": rest.strip()[:BODY_MAX], "chat": chat or ""}
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def make_jwt(key: dict, now: float) -> str:
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    head = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    claims = _b64(json.dumps({"iss": key["client_email"], "scope": SCOPE,
+                              "aud": key.get("token_uri", "https://oauth2.googleapis.com/token"),
+                              "iat": int(now), "exp": int(now) + 3600}).encode())
+    private = serialization.load_pem_private_key(key["private_key"].encode(), password=None)
+    sig = private.sign(f"{head}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+    return f"{head}.{claims}.{_b64(sig)}"
+
+
+class FCM:
+    def __init__(self, key: dict, api: str = API):
+        self.key = key
+        self.project = key["project_id"]
+        self.api = api.format(project=self.project)
+        self.token_uri = key.get("token_uri", "https://oauth2.googleapis.com/token")
+        self._token: tuple[str, float] | None = None
+
+    @classmethod
+    def from_file(cls, path: str) -> "FCM":
+        with open(path, encoding="utf-8") as f:
+            return cls(json.load(f))
+
+    async def access_token(self, http: aiohttp.ClientSession) -> str:
+        now = time.time()
+        if self._token and self._token[1] - 60 > now:
+            return self._token[0]
+        form = {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                "assertion": make_jwt(self.key, now)}
+        async with http.post(self.token_uri, data=form, timeout=aiohttp.ClientTimeout(total=20)) as r:
+            body = await r.json(content_type=None)
+            if r.status != 200 or "access_token" not in body:
+                raise RuntimeError(f"токен Google: HTTP {r.status} {body.get('error', '')}")
+        self._token = (body["access_token"], now + float(body.get("expires_in", 3600)))
+        return self._token[0]
+
+    async def send(self, http: aiohttp.ClientSession, device_token: str, data: dict[str, str]) -> str:
+        """-> "ok", "gone" (токен телефона больше не действует — забыть) или "error"."""
+        try:
+            bearer = await self.access_token(http)
+            msg = {"message": {"token": device_token, "data": data, "android": {
+                "priority": "HIGH" if data.get("kind") in HIGH_KINDS else "NORMAL", "ttl": "3600s"}}}
+            async with http.post(self.api, json=msg, headers={"Authorization": f"Bearer {bearer}"},
+                                 timeout=aiohttp.ClientTimeout(total=20)) as r:
+                if r.status == 200:
+                    return "ok"
+                text = await r.text()
+                if r.status == 401:
+                    self._token = None
+                if r.status == 404 or "UNREGISTERED" in text:
+                    return "gone"
+                log.warning("push: HTTP %s %s", r.status, text[:200])
+                return "error"
+        except Exception as e:  # noqa: BLE001 — сеть, ключ; ленту и Telegram это не трогает
+            log.warning("push: %s", e)
+            return "error"

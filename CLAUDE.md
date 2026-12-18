@@ -34,6 +34,7 @@ bot/
   health.py       проверка связи /ping: замеры запросов (Probe), статусы 🟢🟡🔴, текст отчёта
   backup.py       ежедневная копия базы в data/backups + файл владельцу в Telegram, /backup
   api.py          HTTP API для Android-приложения (только чтение, aiohttp, включается API_PORT), Deps — что берёт у main
+  push.py         push в приложение через FCM HTTP v1 (JWT RS256 на cryptography, без google-auth), payload сообщения
   applink.py      привязка телефона: токен устройства (в базе sha256), QR-код (qrcode), вид сообщения по значку
   db.py           SQLite: subs, overrides (ручные графики /svet), sched (кэш), settings, sent, alert_log (журнал тревог), power_log (часы без света по дням)
 tests/            pytest, без сети
@@ -50,7 +51,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 223 теста, ~5 с, сеть не нужна
+python -m pytest -q          # 227 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
@@ -68,7 +69,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 `BOT_TOKEN`, `ALERTS_TOKEN` (alerts.in.ua), `UKRAINEALARM_TOKEN`, `ALERTS_SOURCE`, `ADMIN_IDS`,
 `ALERTS_POLL_SECONDS`, `UKRAINEALARM_POLL_SECONDS`,
 `POWER_POLL_SECONDS`, `POWER_UNREACHABLE_MIN`, `POWER_STALE_HOURS`, `DEFAULT_REMIND`, `DEFAULT_SUMMARY`, `ALERT_LOG_DAYS`, `POSSIBLE_AS_OFF`,
-`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `API_PORT`, `API_HOST`, `API_PUBLIC_URL`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`, `HEALTHCHECK_URL`, `HEALTHCHECK_INTERVAL`. Описание — в `bot/config.py` и `.env.example`.
+`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `API_PORT`, `API_HOST`, `API_PUBLIC_URL`, `FCM_KEY_FILE`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`, `HEALTHCHECK_URL`, `HEALTHCHECK_INTERVAL`. Описание — в `bot/config.py` и `.env.example`.
 
 **После изменения `.env` на сервере:** `cd ~/alerts_bot && docker compose up -d --force-recreate` (простой `restart` не перечитывает `.env`).
 
@@ -129,6 +130,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - Android-приложение, этап 2 (2026-12-18): `bot/api.py` (чтение: me, summary, alerts, power, stats, settings, messages, map.png, map24.png), `/app add|list|revoke` с QR (`bot/applink.py`), таблицы `app_devices` (хеш токена, уровень read/full, FCM) и `app_msgs` (последние 300 сообщений бота в чаты с телефонами, `main.app_feed` из `send`). QR-код удаляется через 5 мин и после перезапуска: очередь удалений — `settings.delete_queue` (`DB.del_queue`, `main.resume_deletes`). План: Claude Doc «План Android-приложения Alerts_bot» (https://claude.ai/artifact/6nApU3nNqMqYeLfmfE6iPq), 9 этапов.
 - Android-приложение, этап 4 (2026-12-18): `android/` (Kotlin + Compose, `ua.alertsvitlo.app`, minSdk 36): подключение по QR `alertsvitlo://link?t=&u=`, вкладки зведення/тривоги/світло/карта/стрічка/ще, «Перевірити оновлення» из GitHub Releases `app-v*`. `.github/workflows/android.yml`: debug-APK на PR, автовыпуск после мержа (секреты `ANDROID_KEYSTORE_*`); `deploy.yml` игнорирует `android/**`. Версии Gradle/AGP проверяет только CI (Android SDK и dl.google.com в песочнице нет). compileSdk 37 (требует okhttp 5.5), targetSdk 36.
 - Android-приложение, этап 5 (2026-12-18): `/app full|read <имя>` (`DB.app_level`), `POST /api/v1/settings` только для level full (403 `read_only`), проверка — `main.settings_fields` (те же лимиты, что у кнопок; районы только в боте), применение — `main.app_change` (итог в чат `app_changed` + `describe`), варианты — `GET /options` (`main.app_options`), очереди — `GET /queues?src=` (`source_queues`). В приложении `Edit.kt`: черновик → подтверждение → `Auth` (системный BiometricPrompt, отпечаток или PIN, переключатель в «Ще») → POST.
+- Android-приложение, этап 6 (2026-12-18): push FCM. Бот: `main.app_feed` → `push_out` на все `app_devices.fcm` чата (`push.FCM`, ключ `FCM_KEY_FILE`, «gone» → токен забываем), `POST /api/v1/fcm` (телефон шлёт токен, null — выключить), `me.push`. Приложение: `Push.kt` — Firebase инициализируется вручную из BuildConfig (без плагина google-services; CI берёт значения из секрета `GOOGLE_SERVICES_JSON`, без него сборка без push), каналы «alerts» (alert/clear, HIGH) и «other», фильтр «лише тривоги», нажатие открывает текст сообщения (`EXTRA_TEXT`), `firebase-messaging` 26.0.3.
 
 ## Принятые решения и почему
 

@@ -3,3 +3,4 @@ aiohttp>=3.9,<4
 tzdata
 Pillow>=10.1
 qrcode>=7.4
+cryptography>=42
