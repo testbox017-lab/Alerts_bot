@@ -43,8 +43,8 @@
     <string name="check_updates">🔄 Перевірити оновлення</string>
     <string name="update_none">Встановлено останню версію.</string>
     <string name="update_building">Нова версія ще збирається, перевірте через 3–5 хвилин.</string>
-    <string name="update_found">Доступна версія %1$s. Завантажити й встановити?</string>
-    <string name="update_downloading">Завантажую оновлення…</string>
+    <string name="update_found">Встановлено %1$s, доступна версія %2$s. Завантажити й встановити?</string>
+    <string name="update_downloading">⬇ Завантажую версію %1$s…</string>
     <string name="update_failed">Не вдалося перевірити оновлення: %1$s</string>
     <string name="update_allow">Дозвольте встановлювати додатки з «Тривоги і світло» і натисніть ще раз.</string>
     <string name="install">Встановити</string>
@@ -106,4 +106,13 @@
     <string name="widget_off">🔌 Черга %1$s: без світла до %2$s</string>
     <string name="widget_next">💡 Черга %1$s: відключення %2$s–%3$s</string>
     <string name="widget_on">💡 Черга %1$s: відключень не заплановано</string>
+    <string name="widget_title">🚨 Тривоги і 💡 світло</string>
+    <string name="widget_loading">Оновлення…</string>
+    <string name="update_checking">🔎 Перевіряю, чи є нова версія…</string>
+    <string name="update_progress">%1$s з %2$s МБ · %3$d%%</string>
+    <string name="update_progress_nototal">Завантажено %1$s МБ</string>
+    <string name="update_installing">✅ Завантажено й перевірено, відкриваю встановлення…</string>
+    <string name="update_installer_open">📦 Підтвердьте встановлення у вікні Android. Налаштування й підключення збережуться.</string>
+    <string name="update_bad_file">⚠ Файл пошкоджено (не збігся SHA-256). Спробуйте ще раз.</string>
+    <string name="update_dl_failed">Не вдалося завантажити оновлення: %1$s</string>
 </resources>

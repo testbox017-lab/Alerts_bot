@@ -60,16 +60,47 @@ object Updater {
         if (ready) Check.Found(version, apk) else Check.Building
     }
 
-    suspend fun download(context: Context, url: String): File = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
-        val file = File(dir, "update.apk")
-        Api.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
-            if (!r.isSuccessful) throw ApiError.Server(r.code)
-            file.outputStream().use { out -> r.body.byteStream().copyTo(out) }
+    /**
+     * Скачивает APK, сообщая прогресс (скачано, всего байт; всего = -1, если сервер не сказал),
+     * и сверяет SHA-256 с файлом .sha256 из выпуска (его кладёт android.yml). Не совпало — ошибка.
+     */
+    suspend fun download(context: Context, url: String, onProgress: (Long, Long) -> Unit = { _, _ -> }): File =
+        withContext(Dispatchers.IO) {
+            val dir = File(context.cacheDir, "updates").apply { mkdirs() }
+            dir.listFiles()?.forEach { it.delete() }
+            val file = File(dir, "update.apk")
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+            Api.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+                if (!r.isSuccessful) throw ApiError.Server(r.code)
+                val total = r.body.contentLength()
+                var done = 0L
+                var shown = -1L
+                r.body.byteStream().use { input ->
+                    file.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            done += n
+                            if (done - shown >= 64 * 1024 || done == total) { shown = done; onProgress(done, total) }
+                        }
+                    }
+                }
+            }
+            val expected = runCatching {
+                Api.client.newCall(Request.Builder().url("$url.sha256").build()).execute().use { r ->
+                    if (r.isSuccessful) r.body.string().trim().substringBefore(" ").lowercase() else null
+                }
+            }.getOrNull()
+            val actual = digest.digest().joinToString("") { "%02x".format(it) }
+            if (expected != null && expected.length == 64 && expected != actual) {
+                file.delete()
+                throw IllegalStateException("SHA-256")
+            }
+            file
         }
-        file
-    }
 
     /** true — установщик открыт; false — сначала нужно разрешить установку из этого приложения. */
     fun install(context: Context, file: File): Boolean {

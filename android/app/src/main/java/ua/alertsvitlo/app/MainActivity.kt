@@ -38,6 +38,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -491,6 +492,8 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
     val scope = rememberCoroutineScope()
     var updStatus by remember { mutableStateOf<String?>(null) }
     var found by remember { mutableStateOf<Updater.Check.Found?>(null) }
+    var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }   // скачано / всего байт
+    var updating by remember { mutableStateOf(false) }
     var askUnlink by remember { mutableStateOf(false) }
     var editing by rememberSaveable { mutableStateOf(false) }
     var saved by remember { mutableIntStateOf(0) }
@@ -555,8 +558,9 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
                 Text(stringResource(R.string.lang_button))
             }
             HorizontalDivider()
-            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                updStatus = ctx.getString(R.string.loading)
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !updating, onClick = {
+                updStatus = ctx.getString(R.string.update_checking)
+                progress = null
                 scope.launch {
                     updStatus = try {
                         when (val c = Updater.check(BuildConfig.VERSION_NAME)) {
@@ -571,6 +575,15 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
                     }
                 }
             }) { Text(stringResource(R.string.check_updates)) }
+            progress?.let { (done, total) ->
+                if (total > 0) LinearProgressIndicator(progress = { done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    if (total > 0) stringResource(R.string.update_progress, mb(done), mb(total), (done * 100 / total).toInt())
+                    else stringResource(R.string.update_progress_nototal, mb(done)),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             updStatus?.let { Text(it) }
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askUnlink = true }) {
                 Text(stringResource(R.string.unlink))
@@ -584,19 +597,27 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
     found?.let { f ->
         AlertDialog(
             onDismissRequest = { found = null },
-            text = { Text(stringResource(R.string.update_found, f.version)) },
+            text = { Text(stringResource(R.string.update_found, BuildConfig.VERSION_NAME, f.version)) },
             confirmButton = {
                 TextButton(onClick = {
                     found = null
-                    updStatus = ctx.getString(R.string.update_downloading)
+                    updating = true
+                    updStatus = ctx.getString(R.string.update_downloading, f.version)
+                    progress = 0L to -1L
                     scope.launch {
                         updStatus = try {
-                            val file = Updater.download(ctx, f.apkUrl)
-                            if (Updater.install(ctx, file)) null else ctx.getString(R.string.update_allow)
+                            val file = Updater.download(ctx, f.apkUrl) { done, total -> progress = done to total }
+                            updStatus = ctx.getString(R.string.update_installing)
+                            if (Updater.install(ctx, file)) ctx.getString(R.string.update_installer_open)
+                            else ctx.getString(R.string.update_allow)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
-                            ctx.getString(R.string.update_failed, e.message ?: e.javaClass.simpleName)
+                            progress = null
+                            if (e.message == "SHA-256") ctx.getString(R.string.update_bad_file)
+                            else ctx.getString(R.string.update_dl_failed, e.message ?: e.javaClass.simpleName)
+                        } finally {
+                            updating = false
                         }
                     }
                 }) { Text(stringResource(R.string.install)) }
@@ -643,3 +664,6 @@ fun LanguageDialog(onDone: () -> Unit) {
         confirmButton = { TextButton(onClick = onDone) { Text(stringResource(R.string.cancel)) } },
     )
 }
+
+/** Байты → «3,4» (МБ, один знак). */
+fun mb(bytes: Long): String = String.format(java.util.Locale.getDefault(), "%.1f", bytes / 1048576.0)

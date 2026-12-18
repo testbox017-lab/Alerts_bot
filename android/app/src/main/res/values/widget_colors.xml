@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- цвета виджета — из системной палитры (Material You), тёмный вариант — в values-night -->
+<resources>
+    <color name="widget_bg">@android:color/system_neutral1_50</color>
+    <color name="widget_text">@android:color/system_neutral1_900</color>
+    <color name="widget_text2">@android:color/system_neutral2_700</color>
+</resources>
