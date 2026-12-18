@@ -2,10 +2,12 @@
 
 package ua.alertsvitlo.app
 
+import android.app.LocaleManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Bundle
+import android.os.LocaleList
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -424,6 +426,7 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
     var saved by remember { mutableIntStateOf(0) }
     var bio by remember { mutableStateOf(prefs.confirmBio) }
     var onlyAlerts by remember { mutableStateOf(prefs.onlyAlerts) }
+    var askLang by remember { mutableStateOf(false) }
 
     BackHandler(enabled = editing) { editing = false }
     if (editing) {
@@ -478,6 +481,9 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
             }) {
                 Text(stringResource(R.string.notif_settings))
             }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askLang = true }) {
+                Text(stringResource(R.string.lang_button))
+            }
             HorizontalDivider()
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
                 updStatus = ctx.getString(R.string.loading)
@@ -528,6 +534,9 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
             dismissButton = { TextButton(onClick = { found = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+    if (askLang) {
+        LanguageDialog { askLang = false }
+    }
     if (askUnlink) {
         AlertDialog(
             onDismissRequest = { askUnlink = false },
@@ -536,4 +545,31 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
             dismissButton = { TextButton(onClick = { askUnlink = false }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+}
+
+/** Язык приложения (Android 13+, LocaleManager): «как в системе», українська или русский.
+ *  Android сам перезапускает экран с новым языком и показывает выбор в настройках приложения. */
+@Composable
+fun LanguageDialog(onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    val lm = ctx.getSystemService(LocaleManager::class.java)
+    val now = lm.applicationLocales.toLanguageTags()
+    fun pick(tag: String) {
+        lm.applicationLocales = if (tag.isEmpty()) LocaleList.getEmptyLocaleList() else LocaleList.forLanguageTags(tag)
+        onDone()
+    }
+    AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text(stringResource(R.string.lang_title)) },
+        text = {
+            Column {
+                listOf("" to R.string.lang_system, "uk" to R.string.lang_uk, "ru" to R.string.lang_ru).forEach { (tag, name) ->
+                    TextButton(modifier = Modifier.fillMaxWidth(), onClick = { pick(tag) }) {
+                        Text((if (now == tag) "✓ " else "") + stringResource(name))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDone) { Text(stringResource(R.string.cancel)) } },
+    )
 }

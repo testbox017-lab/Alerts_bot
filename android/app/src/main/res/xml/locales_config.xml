@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- языки приложения для выбора в настройках Android (Android 13+) и в «Ще» → 🌐 Мова -->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+    <locale android:name="uk" />
+    <locale android:name="ru" />
+</locale-config>

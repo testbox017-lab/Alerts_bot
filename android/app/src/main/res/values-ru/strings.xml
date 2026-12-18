@@ -80,6 +80,11 @@
     <string name="ch_other">Свет, сводка, другое</string>
     <string name="only_alerts">Уведомлять только о тревогах и отбоях</string>
     <string name="notif_settings">🔔 Настройки уведомлений (выключить, звук)</string>
+    <string name="lang_button">🌐 Язык</string>
+    <string name="lang_title">Язык приложения</string>
+    <string name="lang_system">Как в системе</string>
+    <string name="lang_uk" translatable="false">Українська</string>
+    <string name="lang_ru" translatable="false">Русский</string>
     <string name="push_on">🔔 Push-уведомления включены.</string>
     <string name="push_off_server">🔕 Push на сервере ещё не настроен — сообщения видны в «Ленте».</string>
     <string name="push_off_build">🔕 Эта сборка без push — сообщения видны в «Ленте».</string>
