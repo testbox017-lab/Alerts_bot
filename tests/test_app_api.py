@@ -475,3 +475,19 @@ def test_fcm_token_endpoint_and_feed_push(monkeypatch):
     assert pushed[0][0] == "f" * 40 and pushed[0][1]["kind"] == "clear" and pushed[0][1]["title"] == "✅ Відбій тривоги"
     assert db.app_push_targets(-1) == []                     # «gone» — токен забыт
     post(deps, "/api/v1/fcm", token, {"token": None})
+
+
+def test_test_command_pushes_as_alert(monkeypatch):
+    """/test (кнопка «Тестове сповіщення») приходит и push в приложение, громким каналом."""
+    db = make_db()
+    fed = []
+
+    class FakeBot:
+        async def send_message(self, *a, **kw):
+            return None
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "bot", FakeBot(), raising=False)
+    monkeypatch.setattr(main, "TEST_DELAY", 0)
+    monkeypatch.setattr(main, "app_feed", lambda chat_id, text, kind=None: fed.append((chat_id, kind)))
+    asyncio.run(main.send_test(-1, None))
+    assert fed == [(-1, "alert")]

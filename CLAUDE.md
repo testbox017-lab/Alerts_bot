@@ -51,7 +51,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 227 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 228 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
