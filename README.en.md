@@ -147,7 +147,7 @@ The port is never exposed to the internet: compose binds it to `127.0.0.1:8081:8
 tailnet connections to it (`tailscale serve --bg --tcp=8081 tcp://127.0.0.1:8081`, survives reboots;
 Docker bypasses ufw, so ufw rules are not relied on). `API_PUBLIC_URL=http://100.x.y.z:8081`.
 
-The app lives in `android/` (Kotlin + Jetpack Compose, Android 16+): summary, alerts + stats, power
+The app lives in `android/` (Kotlin + Jetpack Compose, Android 13+): summary, alerts + stats, power
 schedule, map (now / 24 h), bot message feed, chat settings; linking by scanning the `/app add` QR code.
 No background polling. GitHub Actions (`.github/workflows/android.yml`) builds a debug APK on PRs; after a
 merge to `main` touching `android/` it signs a release APK and publishes release `app-vX.Y.Z` (next patch

@@ -79,6 +79,7 @@
     <string name="ch_alerts">Тревоги и отбои</string>
     <string name="ch_other">Свет, сводка, другое</string>
     <string name="only_alerts">Уведомлять только о тревогах и отбоях</string>
+    <string name="notif_settings">🔔 Настройки уведомлений (выключить, звук)</string>
     <string name="push_on">🔔 Push-уведомления включены.</string>
     <string name="push_off_server">🔕 Push на сервере ещё не настроен — сообщения видны в «Ленте».</string>
     <string name="push_off_build">🔕 Эта сборка без push — сообщения видны в «Ленте».</string>

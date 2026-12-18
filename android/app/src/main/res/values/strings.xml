@@ -79,6 +79,7 @@
     <string name="ch_alerts">Тривоги й відбої</string>
     <string name="ch_other">Світло, зведення, інше</string>
     <string name="only_alerts">Сповіщати лише про тривоги й відбої</string>
+    <string name="notif_settings">🔔 Налаштування сповіщень (вимкнути, звук)</string>
     <string name="push_on">🔔 Push-сповіщення увімкнено.</string>
     <string name="push_off_server">🔕 Push на сервері ще не налаштовано — повідомлення видно у «Стрічці».</string>
     <string name="push_off_build">🔕 Ця збірка без push — повідомлення видно у «Стрічці».</string>

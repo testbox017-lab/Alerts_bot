@@ -20,7 +20,7 @@ android {
 
     defaultConfig {
         applicationId = "ua.alertsvitlo.app"
-        minSdk = 36          // у всех телефонов семьи Android 16–17
+        minSdk = 33          // Android 13+ (у семьи Android 13–17); новее API 33 — только с проверкой SDK_INT
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
@@ -57,9 +57,11 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // Проверки lint не должны останавливать выпуск (Kotlin проверяет сама сборка).
+    // lint только на PR (lintDebug в android.yml) и только NewApi: падает, если код зовёт API новее
+    // minSdk без проверки SDK_INT (Android SDK есть только в CI). Выпуск lint не останавливает.
     lint {
-        abortOnError = false
+        checkOnly += "NewApi"
+        abortOnError = true
         checkReleaseBuilds = false
     }
 
