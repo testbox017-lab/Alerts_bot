@@ -2235,6 +2235,16 @@ async def cmd_app(m: Message, command: CommandObject):
         return
     if verb == "list":
         return await reply(m, app_list_text(m.chat.id, lang))
+    if verb == "test":
+        # пробный push только на телефоны (в Telegram — лишь итог); громкий канал, как тревога
+        if fcm is None:
+            return await reply(m, T(lang, "app_test_off"))
+        n = len(db.app_push_targets(m.chat.id))
+        if not n:
+            return await reply(m, T(lang, "app_test_none"))
+        app_chats.add(m.chat.id)
+        app_feed(m.chat.id, T(lang, "app_test_push"), kind="alert")
+        return await reply(m, T(lang, "app_test_sent", n=n))
     if verb in ("full", "read"):
         name = applink.clean_name(rest)
         if name and db.app_level(m.chat.id, name, verb):

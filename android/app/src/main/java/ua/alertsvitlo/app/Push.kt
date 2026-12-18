@@ -99,6 +99,7 @@ object Push {
         val kind = data["kind"] ?: "alert"          // без вида — считаем тревогой
         val prefs = Prefs(context)
         if (!prefs.linked) return
+        Widget.afterPush(context, kind)   // виджет — и для уведомлений, скрытых фильтром
         if (prefs.onlyAlerts && kind !in ALERT_KINDS) return
         if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED

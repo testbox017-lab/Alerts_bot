@@ -99,4 +99,11 @@
     <string name="push_no_perm">🔕 Дозвольте сповіщення для додатку в налаштуваннях телефону.</string>
     <string name="push_title">Повідомлення бота</string>
     <string name="ok">OK</string>
+    <string name="widget_desc">Тривоги в ваших областях і світло по черзі</string>
+    <string name="widget_not_linked">📱 Підключіть телефон до бота в застосунку</string>
+    <string name="widget_offline">⚠ Немає зв\'язку з ботом (Tailscale?)</string>
+    <string name="widget_no_alerts">🟢 Тривог немає</string>
+    <string name="widget_off">🔌 Черга %1$s: без світла до %2$s</string>
+    <string name="widget_next">💡 Черга %1$s: відключення %2$s–%3$s</string>
+    <string name="widget_on">💡 Черга %1$s: відключень не заплановано</string>
 </resources>

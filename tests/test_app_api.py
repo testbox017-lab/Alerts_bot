@@ -493,3 +493,34 @@ def test_test_command_pushes_as_alert(monkeypatch):
     monkeypatch.setattr(main, "app_feed", lambda chat_id, text, kind=None: fed.append((chat_id, kind)))
     asyncio.run(main.send_test(-1, None))
     assert fed == [(-1, "alert")]
+
+
+def test_app_test_command(monkeypatch):
+    """/app test — пробный push на телефоны чата; без push-токенов — подсказка."""
+    db = make_db()
+    token = add_device(db)
+    replies, fed = [], []
+
+    async def fake_reply(m, text, **kw):
+        replies.append(text)
+
+    class M:
+        class chat:
+            id = -1
+
+    async def ok(m):
+        return True
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "reply", fake_reply)
+    monkeypatch.setattr(main, "guard", ok)
+    monkeypatch.setattr(main.config, "API_PORT", 8081)
+    monkeypatch.setattr(main, "fcm", object())
+    monkeypatch.setattr(main, "app_feed", lambda chat_id, text, kind=None: fed.append((chat_id, kind)))
+    cmd = type("C", (), {"args": "test"})()
+    asyncio.run(main.cmd_app(M(), cmd))
+    assert fed == [] and "🔕" in replies[-1]
+    deps = make_deps(db)
+    deps.push_on = True
+    post(deps, "/api/v1/fcm", token, {"token": "f" * 40})
+    asyncio.run(main.cmd_app(M(), cmd))
+    assert fed == [(-1, "alert")] and replies[-1].startswith("🔔")
