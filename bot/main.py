@@ -115,11 +115,11 @@ app_chats: set[int] = set()
 fcm: push.FCM | None = None   # FCM_KEY_FILE задан и ключ прочитан
 
 
-def app_feed(chat_id: int, text: str):
+def app_feed(chat_id: int, text: str, kind: str | None = None):
     """Сообщение бота — в ленту приложения и push на телефоны этого чата."""
     if chat_id not in app_chats:
         return
-    kind = applink.kind_of(text)
+    kind = kind or applink.kind_of(text)
     try:
         msg_id = db.app_msg_put(chat_id, time.time(), kind, str(text), applink.MSG_KEEP)
     except Exception as e:  # noqa: BLE001
@@ -2102,11 +2102,13 @@ def test_allowed(chat_id: int, mono: float | None = None) -> bool:
 async def send_test(chat_id: int, topic: int | None):
     """Через TEST_DELAY с — сообщение со звуком (как начало тревоги, даже в тихие часы)."""
     await asyncio.sleep(TEST_DELAY)
+    text = test_text(db.get(chat_id), datetime.now(TZ))
     try:
-        await bot.send_message(chat_id, test_text(db.get(chat_id), datetime.now(TZ)),
-                               message_thread_id=topic, disable_notification=False)
+        await bot.send_message(chat_id, text, message_thread_id=topic, disable_notification=False)
     except Exception as e:  # noqa: BLE001
         log.warning("test notification to %s: %s", chat_id, e)
+        return
+    app_feed(chat_id, text, kind="alert")   # и push в приложение — как тревога (громкий канал)
 
 
 def start_test(chat_id: int, topic: int | None):
@@ -2182,7 +2184,7 @@ def app_list_text(chat_id: int, lang: str | None) -> str:
     for d in devs:
         seen = (T(lang, "app_seen", x=f"{datetime.fromtimestamp(d['last_seen'], TZ):%d.%m %H:%M}")
                 if d["last_seen"] else T(lang, "app_never"))
-        mark = T(lang, "app_full_mark") if d["level"] == "full" else ""
+        mark = (" 🔔" if d["fcm"] else "") + (T(lang, "app_full_mark") if d["level"] == "full" else "")
         lines.append(T(lang, "app_list_item", name=d["name"], mark=mark, seen=seen))
     return "\n".join(lines)
 
