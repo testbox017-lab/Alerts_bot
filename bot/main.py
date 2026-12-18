@@ -1049,7 +1049,7 @@ async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = No
                          message_thread_id=topic, reply_markup=history_kb(types, typ, lang))
 
 
-_gif_cache: dict[tuple, bytes] = {}
+_gif_cache: dict[tuple, tuple[float, bytes]] = {}   # (язык, области) → (когда нарисована, GIF)
 GIF_CACHE_SECONDS = 120
 
 
@@ -1060,9 +1060,11 @@ async def send_history_gif(chat_id: int, sub: Sub | None, topic: int | None = No
     start = now - timedelta(days=1)
     since, until = start.timestamp(), now.timestamp()
     mine = tuple(sub.oblasts) if sub else ()
-    key = (i18n.norm(lang), mine, int(until // GIF_CACHE_SECONDS))
-    gif = _gif_cache.get(key)
-    if gif is None:
+    # Кэш — по возрасту, а не по «корзине» времени: иначе два запроса подряд на границе
+    # двухминутки рисовали GIF заново (и тест кэша изредка падал).
+    key = (i18n.norm(lang), mine)
+    made, gif = _gif_cache.get(key, (0.0, None))
+    if gif is None or until - made >= GIF_CACHE_SECONDS:
         rows = db.alert_rows(since)
         try:
             gif = await asyncio.to_thread(alertmap.animate, rows, since, until, mine, lang,
@@ -1072,7 +1074,7 @@ async def send_history_gif(chat_id: int, sub: Sub | None, topic: int | None = No
             return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
                                           message_thread_id=topic)
         _gif_cache.clear()          # храним только последнюю: старые не нужны
-        _gif_cache[key] = gif
+        _gif_cache[key] = (until, gif)
     period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
     await bot.send_animation(chat_id, BufferedInputFile(gif, "alerts_24h.gif"),
                              caption=T(lang, "gif_caption", x=period), message_thread_id=topic,

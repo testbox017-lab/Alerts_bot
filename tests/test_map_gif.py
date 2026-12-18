@@ -59,3 +59,7 @@ def test_send_history_gif_cached(monkeypatch):
     asyncio.run(main.send_history_gif(1, db.get(1)))
     assert len(sent) == 2 and sent[0][2].startswith("🎞 Тривоги за добу по годинах")
     assert len(calls) == 1                                  # второй раз — из кэша
+    for k, (made, gif) in list(main._gif_cache.items()):    # кэш старше 2 мин — рисуем заново
+        main._gif_cache[k] = (made - main.GIF_CACHE_SECONDS, gif)
+    asyncio.run(main.send_history_gif(1, db.get(1)))
+    assert len(calls) == 2
