@@ -50,7 +50,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 218 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 219 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
@@ -126,7 +126,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - Херсон: постоянный ГПВ Херсонобленерго как справка (`static:kherson`), без напоминаний.
 - проверка кода (2026-12-13): Херсон-справка не считается второй очередью в напоминаниях, `/svet clear` оставляет кнопки, `/map <текст>` — карта за сутки только для `24`/`доба`/`сутки`.
 
-- Android-приложение, этап 2 (2026-12-18): `bot/api.py` (чтение: me, summary, alerts, power, stats, settings, messages, map.png, map24.png), `/app add|list|revoke` с QR (`bot/applink.py`), таблицы `app_devices` (хеш токена, уровень read/full, FCM) и `app_msgs` (последние 300 сообщений бота в чаты с телефонами, `main.app_feed` из `send`). План: Claude Doc «План Android-приложения Alerts_bot» (https://claude.ai/artifact/6nApU3nNqMqYeLfmfE6iPq), 9 этапов.
+- Android-приложение, этап 2 (2026-12-18): `bot/api.py` (чтение: me, summary, alerts, power, stats, settings, messages, map.png, map24.png), `/app add|list|revoke` с QR (`bot/applink.py`), таблицы `app_devices` (хеш токена, уровень read/full, FCM) и `app_msgs` (последние 300 сообщений бота в чаты с телефонами, `main.app_feed` из `send`). QR-код удаляется через 5 мин и после перезапуска: очередь удалений — `settings.delete_queue` (`DB.del_queue`, `main.resume_deletes`). План: Claude Doc «План Android-приложения Alerts_bot» (https://claude.ai/artifact/6nApU3nNqMqYeLfmfE6iPq), 9 этапов.
 - Android-приложение, этап 4 (2026-12-18): `android/` (Kotlin + Compose, `ua.alertsvitlo.app`, minSdk 36): подключение по QR `alertsvitlo://link?t=&u=`, вкладки зведення/тривоги/світло/карта/стрічка/ще, «Перевірити оновлення» из GitHub Releases `app-v*`. `.github/workflows/android.yml`: debug-APK на PR, автовыпуск после мержа (секреты `ANDROID_KEYSTORE_*`); `deploy.yml` игнорирует `android/**`. Версии Gradle/AGP проверяет только CI (Android SDK и dl.google.com в песочнице нет).
 
 ## Принятые решения и почему
