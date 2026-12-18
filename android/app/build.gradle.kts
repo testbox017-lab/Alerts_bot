@@ -12,7 +12,7 @@ val appVersionCode: Int = appVersion.split(".").map { it.toIntOrNull() ?: 0 }
 
 android {
     namespace = "ua.alertsvitlo.app"
-    compileSdk = 36
+    compileSdk = 37      // okhttp 5.5 требует компиляцию под API 37; targetSdk остаётся 36
 
     defaultConfig {
         applicationId = "ua.alertsvitlo.app"
