@@ -56,7 +56,7 @@ jobs:
           echo "::add-mask::$key"
           echo "FCM_ARGS=-PfcmAppId=$app -PfcmApiKey=$key -PfcmProjectId=$proj -PfcmSenderId=$sender" >> "$GITHUB_ENV"
       - name: Build debug APK
-        run: gradle -p android assembleDebug $FCM_ARGS --stacktrace
+        run: gradle -p android assembleDebug lintDebug $FCM_ARGS --stacktrace
       - uses: actions/upload-artifact@v5
         with:
           name: alerts-svitlo-debug
