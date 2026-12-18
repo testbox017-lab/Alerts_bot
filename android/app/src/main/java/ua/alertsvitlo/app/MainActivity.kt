@@ -1,0 +1,448 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package ua.alertsvitlo.app
+
+import android.graphics.BitmapFactory
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import androidx.activity.compose.rememberLauncherForActivityResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val prefs = Prefs(this)
+        setContent {
+            val ctx = LocalContext.current
+            val scheme = if (isSystemInDarkTheme()) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
+            MaterialTheme(colorScheme = scheme) {
+                Surface(Modifier.fillMaxSize()) {
+                    var linked by remember { mutableStateOf(prefs.linked) }
+                    if (linked) {
+                        MainScreen(Api(prefs.url, prefs.token)) { prefs.clear(); linked = false }
+                    } else {
+                        LinkScreen(prefs) { linked = true }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------- Подключение: QR-код из /app add ----------
+
+@Composable
+fun LinkScreen(prefs: Prefs, onLinked: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var url by rememberSaveable { mutableStateOf(prefs.url) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val needUrl = stringResource(R.string.link_need_url)
+    val badQr = stringResource(R.string.link_bad_qr)
+    val checking = stringResource(R.string.link_checking)
+    val ctx = LocalContext.current
+
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        val raw = result.contents ?: return@rememberLauncherForActivityResult
+        val link = parseLink(raw)
+        if (link == null) { status = badQr; return@rememberLauncherForActivityResult }
+        val base = link.url ?: url.takeIf { it.isNotBlank() }?.let(::normUrl)
+        if (base == null) { status = needUrl; return@rememberLauncherForActivityResult }
+        url = base
+        busy = true
+        status = checking
+        scope.launch {
+            try {
+                Api(base, link.token).me()
+                prefs.url = base
+                prefs.token = link.token
+                onLinked()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                status = errText(ctx, e)
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(stringResource(R.string.link_title), style = MaterialTheme.typography.headlineSmall)
+        Text(stringResource(R.string.link_text))
+        val prompt = stringResource(R.string.link_scan_prompt)
+        Button(
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                scanner.launch(
+                    ScanOptions()
+                        .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                        .setPrompt(prompt)
+                        .setBeepEnabled(false)
+                        .setOrientationLocked(true)
+                )
+            },
+        ) { Text(stringResource(R.string.link_scan)) }
+        OutlinedTextField(
+            value = url, onValueChange = { url = it }, singleLine = true,
+            label = { Text(stringResource(R.string.link_url_hint)) }, modifier = Modifier.fillMaxWidth(),
+        )
+        if (busy) CircularProgressIndicator()
+        status?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    }
+}
+
+// ---------- Основной экран: вкладки ----------
+
+private enum class Tab(val icon: String, val label: Int) {
+    Summary("🏠", R.string.tab_summary),
+    Alerts("🚨", R.string.tab_alerts),
+    Power("💡", R.string.tab_power),
+    Map("🗺", R.string.tab_map),
+    Feed("📜", R.string.tab_feed),
+    More("⚙️", R.string.tab_settings),
+}
+
+@Composable
+fun MainScreen(api: Api, onUnlink: () -> Unit) {
+    var tab by rememberSaveable { mutableStateOf(Tab.Summary) }
+    var reload by remember { mutableIntStateOf(0) }
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(stringResource(tab.label)) },
+                actions = { TextButton(onClick = { reload++ }) { Text(stringResource(R.string.refresh)) } },
+            )
+        },
+        bottomBar = {
+            NavigationBar {
+                Tab.entries.forEach { t ->
+                    NavigationBarItem(
+                        selected = t == tab, onClick = { tab = t },
+                        icon = { Text(t.icon) },
+                        label = { Text(stringResource(t.label), maxLines = 1) },
+                    )
+                }
+            }
+        },
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (tab) {
+                Tab.Summary -> SummaryTab(api, reload, onUnlink)
+                Tab.Alerts -> AlertsTab(api, reload, onUnlink)
+                Tab.Power -> PowerTab(api, reload, onUnlink)
+                Tab.Map -> MapTab(api, reload, onUnlink)
+                Tab.Feed -> FeedTab(api, reload, onUnlink)
+                Tab.More -> MoreTab(api, reload, onUnlink)
+            }
+        }
+    }
+}
+
+/** Загружает данные при открытии вкладки и по кнопке «Оновити», показывает ошибки. */
+@Composable
+fun <T> Loader(key: Any, onUnlink: () -> Unit, load: suspend () -> T, content: @Composable (T) -> Unit) {
+    var state by remember(key) { mutableStateOf<Result<T>?>(null) }
+    LaunchedEffect(key) {
+        state = try {
+            Result.success(load())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+    val ctx = LocalContext.current
+    val s = state
+    when {
+        s == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        s.isSuccess -> content(s.getOrThrow())
+        else -> {
+            val e = s.exceptionOrNull()!!
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(errText(ctx, e), color = MaterialTheme.colorScheme.error)
+                if (e is ApiError.BadToken) {
+                    Button(onClick = onUnlink) { Text(stringResource(R.string.link_scan)) }
+                }
+            }
+        }
+    }
+}
+
+fun errText(ctx: android.content.Context, e: Throwable): String = when (e) {
+    is ApiError.Network -> ctx.getString(R.string.err_network, e.message)
+    is ApiError.BadToken -> ctx.getString(R.string.err_token)
+    is ApiError.Server -> ctx.getString(R.string.err_server, e.code)
+    else -> e.message ?: e.javaClass.simpleName
+}
+
+@Composable
+fun Page(content: @Composable () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) { content() }
+}
+
+@Composable
+fun TextCard(title: String?, text: String, foot: String? = null) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            title?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
+            SelectionContainer { Text(text) }
+            foot?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
+}
+
+private val HM = DateTimeFormatter.ofPattern("HH:mm")
+private val DHM = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+
+/** Время из API (ISO с часовым поясом) → «14:30», не сегодня — «19.12 14:30». */
+fun hm(iso: String?): String {
+    if (iso.isNullOrBlank()) return ""
+    return try {
+        val t = OffsetDateTime.parse(iso).atZoneSameInstant(ZoneId.of("Europe/Kyiv"))
+        if (t.toLocalDate() == LocalDate.now(ZoneId.of("Europe/Kyiv"))) t.format(HM) else t.format(DHM)
+    } catch (_: Exception) {
+        iso
+    }
+}
+
+fun JSONObject.str(name: String): String? = if (isNull(name)) null else optString(name)
+
+// ---------- Вкладки ----------
+
+@Composable
+fun SummaryTab(api: Api, reload: Int, onUnlink: () -> Unit) {
+    Loader("summary$reload", onUnlink, { api.summary() }) { d ->
+        val al = d.getJSONObject("alerts")
+        val ctx = LocalContext.current
+        Page {
+            TextCard(stringResource(R.string.alerts_now), al.optString("text"),
+                al.str("source")?.let { stringResource(R.string.source, it) })
+            val pw = d.optJSONArray("power")
+            if (pw != null && pw.length() > 0) {
+                val lines = (0 until pw.length()).joinToString("\n\n") { i ->
+                    val q = pw.getJSONObject(i)
+                    val head = when {
+                        q.str("queue") == null -> q.str("oblast") ?: ""
+                        pw.length() > 1 && q.str("oblast") != null ->
+                            ctx.getString(R.string.queue_ob, q.str("oblast"), q.str("queue"))
+                        else -> ctx.getString(R.string.queue, q.str("queue"))
+                    }
+                    val now = if (q.optBoolean("off_now")) ctx.getString(R.string.off_now, hm(q.str("on_at")))
+                    else ctx.getString(R.string.on_now)
+                    val next = q.str("next_off")?.let { ctx.getString(R.string.next_off, hm(it), hm(q.str("next_on"))) }
+                        ?: ctx.getString(R.string.no_next)
+                    listOf(head, now, next).filter { it.isNotBlank() }.joinToString("\n")
+                }
+                TextCard(stringResource(R.string.power_now), lines)
+            }
+        }
+    }
+}
+
+@Composable
+fun AlertsTab(api: Api, reload: Int, onUnlink: () -> Unit) {
+    var days by rememberSaveable { mutableIntStateOf(1) }
+    Loader("alerts$reload/$days", onUnlink, { api.alerts() to api.stats(days) }) { (al, st) ->
+        Page {
+            TextCard(null, al.optString("text"), al.str("source")?.let { stringResource(R.string.source, it) })
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = days == 1, onClick = { days = 1 }, label = { Text("📊 24 h") })
+                FilterChip(selected = days == 7, onClick = { days = 7 }, label = { Text("📅 7 d") })
+            }
+            TextCard(null, st.optString("text"))
+        }
+    }
+}
+
+@Composable
+fun PowerTab(api: Api, reload: Int, onUnlink: () -> Unit) {
+    Loader("power$reload", onUnlink, { api.power() }) { d ->
+        Page { TextCard(null, d.optString("text")) }
+    }
+}
+
+@Composable
+fun MapTab(api: Api, reload: Int, onUnlink: () -> Unit) {
+    var day by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !day, onClick = { day = false }, label = { Text(stringResource(R.string.map_now)) })
+            FilterChip(selected = day, onClick = { day = true }, label = { Text(stringResource(R.string.map_24)) })
+        }
+        Loader("map$reload/$day", onUnlink, {
+            val png = if (day) api.map24() else api.map()
+            BitmapFactory.decodeByteArray(png, 0, png.size) ?: throw ApiError.Server(503)
+        }) { bmp ->
+            Image(
+                bmp.asImageBitmap(), contentDescription = stringResource(R.string.tab_map),
+                modifier = Modifier.fillMaxWidth().padding(8.dp), contentScale = ContentScale.FillWidth,
+            )
+        }
+    }
+}
+
+private val FEED_TIME = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+
+@Composable
+fun FeedTab(api: Api, reload: Int, onUnlink: () -> Unit) {
+    Loader("feed$reload", onUnlink, { api.messages() }) { d ->
+        val items = d.optJSONArray("items")
+        if (items == null || items.length() == 0) {
+            Page { Text(stringResource(R.string.feed_empty)) }
+        } else {
+            val list = (0 until items.length()).map { items.getJSONObject(it) }
+            LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(list, key = { it.optLong("id") }) { m ->
+                    val ts = java.time.Instant.ofEpochMilli((m.optDouble("ts") * 1000).toLong())
+                        .atZone(ZoneId.of("Europe/Kyiv")).format(FEED_TIME)
+                    TextCard(null, m.optString("text"), ts)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MoreTab(api: Api, reload: Int, onUnlink: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var updStatus by remember { mutableStateOf<String?>(null) }
+    var found by remember { mutableStateOf<Updater.Check.Found?>(null) }
+    var askUnlink by remember { mutableStateOf(false) }
+
+    Loader("more$reload", onUnlink, { api.me() to api.settings() }) { (me, st) ->
+        Page {
+            val chat = me.optJSONObject("chat")
+            Text(stringResource(R.string.device, me.optString("device"), chat?.str("title") ?: chat?.optString("id") ?: ""))
+            TextCard(stringResource(R.string.settings_title), st.optString("text"), stringResource(R.string.settings_hint))
+            HorizontalDivider()
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                updStatus = ctx.getString(R.string.loading)
+                scope.launch {
+                    updStatus = try {
+                        when (val c = Updater.check(BuildConfig.VERSION_NAME)) {
+                            Updater.Check.UpToDate -> ctx.getString(R.string.update_none)
+                            Updater.Check.Building -> ctx.getString(R.string.update_building)
+                            is Updater.Check.Found -> { found = c; null }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ctx.getString(R.string.update_failed, e.message ?: e.javaClass.simpleName)
+                    }
+                }
+            }) { Text(stringResource(R.string.check_updates)) }
+            updStatus?.let { Text(it) }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askUnlink = true }) {
+                Text(stringResource(R.string.unlink))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.versions, BuildConfig.VERSION_NAME, me.optString("version")),
+                style = MaterialTheme.typography.bodySmall)
+        }
+    }
+
+    found?.let { f ->
+        AlertDialog(
+            onDismissRequest = { found = null },
+            text = { Text(stringResource(R.string.update_found, f.version)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    found = null
+                    updStatus = ctx.getString(R.string.update_downloading)
+                    scope.launch {
+                        updStatus = try {
+                            val file = Updater.download(ctx, f.apkUrl)
+                            if (Updater.install(ctx, file)) null else ctx.getString(R.string.update_allow)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ctx.getString(R.string.update_failed, e.message ?: e.javaClass.simpleName)
+                        }
+                    }
+                }) { Text(stringResource(R.string.install)) }
+            },
+            dismissButton = { TextButton(onClick = { found = null }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+    if (askUnlink) {
+        AlertDialog(
+            onDismissRequest = { askUnlink = false },
+            text = { Text(stringResource(R.string.unlink_confirm)) },
+            confirmButton = { TextButton(onClick = { askUnlink = false; onUnlink() }) { Text(stringResource(R.string.yes)) } },
+            dismissButton = { TextButton(onClick = { askUnlink = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
