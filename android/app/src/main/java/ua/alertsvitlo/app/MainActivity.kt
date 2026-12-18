@@ -2,6 +2,8 @@
 
 package ua.alertsvitlo.app
 
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -47,6 +49,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -64,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import androidx.activity.compose.BackHandler
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -74,9 +78,19 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
+    /** Текст сообщения из нажатого push — показываем поверх экрана. */
+    private val pushText = mutableStateOf<String?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(Push.EXTRA_TEXT)?.let { pushText.value = it }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) pushText.value = intent.getStringExtra(Push.EXTRA_TEXT)
         val prefs = Prefs(this)
         setContent {
             val ctx = LocalContext.current
@@ -85,7 +99,12 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     var linked by remember { mutableStateOf(prefs.linked) }
                     if (linked) {
-                        MainScreen(Api(prefs.url, prefs.token), prefs) { prefs.clear(); linked = false }
+                        val api = remember(linked) { Api(prefs.url, prefs.token) }
+                        MainScreen(api, prefs, pushText) {
+                            Push.scope.launch { Push.unregister(api) }
+                            prefs.clear()
+                            linked = false
+                        }
                     } else {
                         LinkScreen(prefs) { linked = true }
                     }
@@ -174,9 +193,25 @@ private enum class Tab(val icon: String, val label: Int) {
 }
 
 @Composable
-fun MainScreen(api: Api, prefs: Prefs, onUnlink: () -> Unit) {
+fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<String?>, onUnlink: () -> Unit) {
     var tab by rememberSaveable { mutableStateOf(Tab.Summary) }
     var reload by remember { mutableIntStateOf(0) }
+
+    // Разрешение на уведомления и токен Firebase для бота — при каждом запуске (токен мог смениться).
+    val notifPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        notifPerm.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        runCatching { Push.register(api) }
+    }
+    pushText.value?.let { text ->
+        LaunchedEffect(text) { tab = Tab.Feed }
+        AlertDialog(
+            onDismissRequest = { pushText.value = null },
+            title = { Text(stringResource(R.string.push_title)) },
+            text = { SelectionContainer { Text(text) } },
+            confirmButton = { TextButton(onClick = { pushText.value = null }) { Text(stringResource(R.string.ok)) } },
+        )
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -388,6 +423,7 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
     var editing by rememberSaveable { mutableStateOf(false) }
     var saved by remember { mutableIntStateOf(0) }
     var bio by remember { mutableStateOf(prefs.confirmBio) }
+    var onlyAlerts by remember { mutableStateOf(prefs.onlyAlerts) }
 
     BackHandler(enabled = editing) { editing = false }
     if (editing) {
@@ -414,6 +450,24 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
                 }
             } else {
                 Text(stringResource(R.string.edit_readonly, me.optString("device")), style = MaterialTheme.typography.bodySmall)
+            }
+            HorizontalDivider()
+            val permOk = ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            Text(
+                stringResource(
+                    when {
+                        !Push.built -> R.string.push_off_build
+                        !me.optBoolean("push") -> R.string.push_off_server
+                        !permOk -> R.string.push_no_perm
+                        else -> R.string.push_on
+                    }
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.only_alerts), Modifier.weight(1f))
+                Switch(checked = onlyAlerts, onCheckedChange = { onlyAlerts = it; prefs.onlyAlerts = it })
             }
             HorizontalDivider()
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {

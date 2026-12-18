@@ -57,6 +57,7 @@ class Api(private val base: String, private val token: String) {
     suspend fun settings() = json("/api/v1/settings")
     suspend fun options() = json("/api/v1/options")
     suspend fun queues(src: String) = json("/api/v1/queues?src=" + java.net.URLEncoder.encode(src, "UTF-8"))
+    suspend fun setFcm(token: String?) = json("/api/v1/fcm", JSONObject().put("token", token ?: JSONObject.NULL))
     suspend fun saveSettings(changes: JSONObject) = json("/api/v1/settings", changes)
     suspend fun messages(after: Long = 0, limit: Int = 300) = json("/api/v1/messages?after=$after&limit=$limit")
     suspend fun map(): ByteArray = bytes("/api/v1/map.png")

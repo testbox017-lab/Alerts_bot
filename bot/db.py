@@ -422,6 +422,15 @@ class DB:
         self.c.commit()
         return cur.rowcount > 0
 
+    def app_fcm(self, device_id: int, token: str | None):
+        """Токен FCM телефона (None — push не слать)."""
+        self.c.execute("UPDATE app_devices SET fcm=? WHERE id=?", (token, device_id))
+        self.c.commit()
+
+    def app_push_targets(self, chat_id: int) -> list[tuple[int, str]]:
+        return list(self.c.execute("SELECT id, fcm FROM app_devices WHERE chat_id=? AND fcm IS NOT NULL",
+                                   (chat_id,)))
+
     def app_level(self, chat_id: int, name: str, level: str) -> bool:
         """Уровень доступа телефона: read — только смотреть, full — ещё и менять настройки."""
         cur = self.c.execute("UPDATE app_devices SET level=? WHERE chat_id=? AND name=?", (level, chat_id, name))
@@ -431,13 +440,16 @@ class DB:
     def app_chats(self) -> set[int]:
         return {c for (c,) in self.c.execute("SELECT DISTINCT chat_id FROM app_devices")}
 
-    def app_msg_put(self, chat_id: int, ts: float, kind: str, text: str, keep: int):
-        self.c.execute("INSERT INTO app_msgs(chat_id,ts,kind,text) VALUES(?,?,?,?)",
-                       (chat_id, ts, kind, text))
+    def app_msg_put(self, chat_id: int, ts: float, kind: str, text: str, keep: int) -> int:
+        """-> id сообщения (по нему push открывает его в приложении)."""
+        cur = self.c.execute("INSERT INTO app_msgs(chat_id,ts,kind,text) VALUES(?,?,?,?)",
+                             (chat_id, ts, kind, text))
+        msg_id = cur.lastrowid
         self.c.execute("DELETE FROM app_msgs WHERE chat_id=? AND id NOT IN "
                        "(SELECT id FROM app_msgs WHERE chat_id=? ORDER BY id DESC LIMIT ?)",
                        (chat_id, chat_id, keep))
         self.c.commit()
+        return msg_id
 
     def app_msgs(self, chat_id: int, after: int = 0, limit: int = 100) -> list[dict]:
         """Сообщения чата новее after, от новых к старым."""

@@ -10,6 +10,10 @@ val appVersionCode: Int = appVersion.split(".").map { it.toIntOrNull() ?: 0 }
     .let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
     .coerceAtLeast(1)
 
+// Firebase (push): значения из google-services.json, CI передаёт их -PfcmAppId=… (секрет
+// GOOGLE_SERVICES_JSON). Без них приложение собирается и работает, только без push.
+fun prop(name: String): String = (findProperty(name) as String?)?.trim() ?: ""
+
 android {
     namespace = "ua.alertsvitlo.app"
     compileSdk = 37      // okhttp 5.5 требует компиляцию под API 37; targetSdk остаётся 36
@@ -20,6 +24,10 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
+        buildConfigField("String", "FCM_APP_ID", "\"${prop("fcmAppId")}\"")
+        buildConfigField("String", "FCM_API_KEY", "\"${prop("fcmApiKey")}\"")
+        buildConfigField("String", "FCM_PROJECT_ID", "\"${prop("fcmProjectId")}\"")
+        buildConfigField("String", "FCM_SENDER_ID", "\"${prop("fcmSenderId")}\"")
     }
 
     // Ключ подписи — из секретов GitHub (workflow кладёт файл и пароли в переменные окружения).
@@ -73,4 +81,5 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.firebase:firebase-messaging:26.0.3")
 }

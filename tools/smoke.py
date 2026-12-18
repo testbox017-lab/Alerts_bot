@@ -33,6 +33,7 @@ def main() -> int:
     assert i18n.t("ru", "no_alerts")
     from bot import applink
     assert applink.qr_png(applink.link_uri("smoke"))[:4] == b"\x89PNG", "нет qrcode — /app add не пришлёт QR"
+    import cryptography.hazmat.primitives.asymmetric.padding  # noqa: F401 — подпись JWT для push (bot/push.py)
     print(f"smoke ok: карта {len(png) // 1024} КБ, анимация {len(gif) // 1024} КБ")
     return 0
 

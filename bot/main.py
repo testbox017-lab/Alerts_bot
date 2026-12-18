@@ -17,7 +17,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile, BufferedInputFile)
 
-from . import alertmap, alerts, api, applink, backup, config, digest, health, i18n, places, power, selfcheck, sender, ukrainealarm
+from . import alertmap, alerts, api, applink, backup, config, digest, health, i18n, places, power, push, selfcheck, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub, power_fields
 from .regions import OBLASTS, POWER_SOURCES, is_static, sources_for_oblast
@@ -112,13 +112,32 @@ async def send(chat_id: int, text: str):
 app_chats: set[int] = set()
 
 
+fcm: push.FCM | None = None   # FCM_KEY_FILE задан и ключ прочитан
+
+
 def app_feed(chat_id: int, text: str):
+    """Сообщение бота — в ленту приложения и push на телефоны этого чата."""
     if chat_id not in app_chats:
         return
+    kind = applink.kind_of(text)
     try:
-        db.app_msg_put(chat_id, time.time(), applink.kind_of(text), str(text), applink.MSG_KEEP)
+        msg_id = db.app_msg_put(chat_id, time.time(), kind, str(text), applink.MSG_KEEP)
     except Exception as e:  # noqa: BLE001
         log.warning("лента приложения: %s", e)
+        return
+    if fcm is not None and db.app_push_targets(chat_id):
+        sub = db.get(chat_id)
+        data = push.payload(msg_id, kind, str(text), sub.title if sub else None)
+        t = asyncio.create_task(push_out(chat_id, data))
+        _bg_tasks.add(t)
+        t.add_done_callback(_bg_tasks.discard)
+
+
+async def push_out(chat_id: int, data: dict[str, str]):
+    for dev_id, token in db.app_push_targets(chat_id):
+        if await fcm.send(http, token, data) == "gone":
+            log.info("push: токен телефона %s больше не действует, забываем", dev_id)
+            db.app_fcm(dev_id, None)
 
 
 async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | None:
@@ -2292,7 +2311,7 @@ def api_deps() -> api.Deps:
         schedule_text=schedule_text, stats_text=stats_text, describe=describe,
         map_png=map_png, map24_png=map24_png,
         power_name=power_name, power_oblast=power_oblast,
-        options=app_options, queues=source_queues, change=app_change,
+        options=app_options, queues=source_queues, change=app_change, push_on=fcm is not None,
         version=config.BOT_VERSION,
     )
 
@@ -2425,6 +2444,13 @@ async def main():
     await set_commands()
     app_chats.update(db.app_chats())
     resume_deletes()   # QR-коды, которые не успели удалить до перезапуска
+    global fcm
+    if config.FCM_KEY_FILE:
+        try:
+            fcm = push.FCM.from_file(config.FCM_KEY_FILE)
+            log.info("push в приложение включён (Firebase %s)", fcm.project)
+        except Exception as e:  # noqa: BLE001
+            log.warning("push выключен: ключ %s не прочитан: %s", config.FCM_KEY_FILE, e)
     api_runner = await api.start(api_deps(), config.API_HOST, config.API_PORT) if config.API_PORT else None
     loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop, selfcheck_loop]
     tasks = [asyncio.create_task(supervise(f)) for f in loops]

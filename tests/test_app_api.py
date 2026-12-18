@@ -376,3 +376,102 @@ def test_options_and_queues():
     assert 0 in body["remind"] and body["types"][0]["id"] == "air_raid"
     assert call(deps, "/api/v1/queues?src=chernihiv", token)[2] == {"src": "chernihiv", "queues": ["1.1", "1.2"]}
     assert call(deps, "/api/v1/queues?src=nowhere", token)[0] == 400
+
+
+# ---------- push через Firebase (этап 6) ----------
+
+def test_push_payload_and_jwt():
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+    import base64
+    import json as js
+
+    from bot import push
+    p = push.payload(7, "alert", "🚨 Повітряна тривога!\nЧернігівська область\n", "Сім'я")
+    assert p == {"id": "7", "kind": "alert", "title": "🚨 Повітряна тривога!",
+                 "body": "Чернігівська область", "chat": "Сім'я"}
+    assert all(isinstance(v, str) for v in push.payload(1, "power", "x", None).values())
+
+    priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pem = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                             serialization.NoEncryption()).decode()
+    key = {"client_email": "bot@p.iam.gserviceaccount.com", "private_key": pem, "project_id": "p"}
+    head, claims, sig = push.make_jwt(key, 1000).split(".")
+    pad = lambda s: base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))  # noqa: E731
+    c = js.loads(pad(claims))
+    assert c["iss"] == key["client_email"] and c["exp"] == 4600 and c["scope"] == push.SCOPE
+    priv.public_key().verify(pad(sig), f"{head}.{claims}".encode(), padding.PKCS1v15(), hashes.SHA256())
+
+
+def test_fcm_send_statuses():
+    from aiohttp import web as w
+
+    from bot import push
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    pem = rsa.generate_private_key(public_exponent=65537, key_size=2048).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
+    seen = []
+
+    async def token(r):
+        return w.json_response({"access_token": "AT", "expires_in": 3600})
+
+    async def send(r):
+        body = await r.json()
+        seen.append((r.headers["Authorization"], body["message"]["android"]["priority"]))
+        t = body["message"]["token"]
+        if t == "gone":
+            return w.json_response({"error": {"status": "NOT_FOUND", "details": [{"errorCode": "UNREGISTERED"}]}},
+                                   status=404)
+        if t == "bad":
+            return w.json_response({"error": {"status": "INTERNAL"}}, status=500)
+        return w.json_response({"name": "m/1"})
+
+    async def go():
+        app = w.Application()
+        app.router.add_post("/token", token)
+        app.router.add_post("/send", send)
+        srv = TestServer(app)
+        await srv.start_server()
+        base = str(srv.make_url(""))
+        fcm = push.FCM({"client_email": "a@b", "private_key": pem, "project_id": "p",
+                        "token_uri": base + "/token"}, api=base + "/send")
+        import aiohttp
+        async with aiohttp.ClientSession() as http:
+            res = [await fcm.send(http, t, {"kind": k}) for t, k in (("ok", "alert"), ("gone", "power"),
+                                                                     ("bad", "report"))]
+        await srv.close()
+        return res
+
+    assert asyncio.run(go()) == ["ok", "gone", "error"]
+    assert seen[0] == ("Bearer AT", "HIGH") and seen[1][1] == "NORMAL"
+
+
+def test_fcm_token_endpoint_and_feed_push(monkeypatch):
+    db = make_db()
+    token = add_device(db)
+    deps = make_deps(db)
+    deps.push_on = True
+    status, body = post(deps, "/api/v1/fcm", token, {"token": "f" * 40})
+    assert status == 200 and body == {"ok": True, "push": True}
+    assert db.app_push_targets(-1)[0][1] == "f" * 40
+    assert post(deps, "/api/v1/fcm", token, {"token": 5})[0] == 400
+
+    pushed = []
+
+    class FakeFCM:
+        async def send(self, http, t, data):
+            pushed.append((t, data))
+            return "gone"
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "fcm", FakeFCM())
+    monkeypatch.setattr(main, "http", None, raising=False)
+    monkeypatch.setattr(main, "app_chats", {-1})
+
+    async def run():
+        main.app_feed(-1, "✅ Відбій тривоги\nЧернігівська область")
+        await asyncio.gather(*list(main._bg_tasks))
+    asyncio.run(run())
+    assert pushed[0][0] == "f" * 40 and pushed[0][1]["kind"] == "clear" and pushed[0][1]["title"] == "✅ Відбій тривоги"
+    assert db.app_push_targets(-1) == []                     # «gone» — токен забыт
+    post(deps, "/api/v1/fcm", token, {"token": None})

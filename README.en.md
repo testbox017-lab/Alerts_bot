@@ -126,6 +126,7 @@ While the secrets are not set, the deploy step is skipped with a warning.
 | `API_PORT` | — | port of the read-only HTTP API for the Android app (`bot/api.py`); empty = API and `/app` off |
 | `API_HOST` | 0.0.0.0 | address the API listens on inside the container |
 | `API_PUBLIC_URL` | — | API address as the phone sees it (e.g. `http://100.x.y.z:8081` in Tailscale); goes into the QR code |
+| `FCM_KEY_FILE` | — | Firebase service-account key (JSON) inside the container, e.g. `/data/fcm-key.json`; empty = no push |
 
 The container also has a Docker **healthcheck**: every 30 s the bot writes `data/health.json` (what `/ping`
 shows: background loops alive, alerts being polled, not stuck on a backup alert source for over 10 min, power schedules of
@@ -153,6 +154,10 @@ merge to `main` touching `android/` it signs a release APK and publishes release
 after the last tag; a manual `app-vX.Y.Z` tag works too). Signing secrets: `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (without them the release is
 skipped). The app updates itself via the "🔄 Check for updates" button.
+Push (FCM, data-only): every bot message to a linked chat is also pushed to its phones (alerts/all-clears on a
+high-priority channel, the rest on a normal one; "alerts only" filter in the app). Setup: Firebase project (Spark),
+Android app `ua.alertsvitlo.app`, `google-services.json` content → repo secret `GOOGLE_SERVICES_JSON`;
+service-account key → `data/fcm-key.json` on the server and `FCM_KEY_FILE=/data/fcm-key.json`.
 
 ## Manual run / development
 
