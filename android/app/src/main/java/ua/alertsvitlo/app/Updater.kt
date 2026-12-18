@@ -8,7 +8,6 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
-import org.json.JSONArray
 import java.io.File
 
 /**
@@ -16,8 +15,6 @@ import java.io.File
  * Ничего не делает в фоне — только по кнопке «Перевірити оновлення».
  */
 object Updater {
-    private const val RELEASES = "https://api.github.com/repos/testbox017-lab/alerts_bot/releases?per_page=20"
-
     sealed class Check {
         data object UpToDate : Check()
         data object Building : Check()           // выпуск уже есть, а APK ещё собирается
@@ -37,29 +34,30 @@ object Updater {
         return false
     }
 
+    private const val REPO = "https://github.com/testbox017-lab/Alerts_bot"
+
+    /**
+     * Последний выпуск — без api.github.com: у него лимит 60 запросов в час на IP без входа
+     * (мобильный оператор даёт один IP многим, и проверка падала с HTTP 403).
+     * github.com/…/releases/latest отвечает переадресацией на …/releases/tag/app-vX.Y.Z,
+     * а APK лежит по постоянному адресу …/releases/download/app-vX.Y.Z/alerts-svitlo-X.Y.Z.apk.
+     */
     suspend fun check(current: String): Check = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(RELEASES).header("Accept", "application/vnd.github+json").build()
-        val body = Api.client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw ApiError.Server(r.code)
-            r.body.string()
-        }
-        val list = JSONArray(body)
-        for (i in 0 until list.length()) {
-            val rel = list.getJSONObject(i)
-            val tag = rel.optString("tag_name")
-            if (!tag.startsWith("app-v") || rel.optBoolean("draft") || rel.optBoolean("prerelease")) continue
-            val version = tag.removePrefix("app-v")
-            if (!newer(version, current)) return@withContext Check.UpToDate
-            val assets = rel.optJSONArray("assets") ?: JSONArray()
-            for (j in 0 until assets.length()) {
-                val a = assets.getJSONObject(j)
-                if (a.optString("name").endsWith(".apk")) {
-                    return@withContext Check.Found(version, a.getString("browser_download_url"))
-                }
+        val noRedirect = Api.client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val location = noRedirect.newCall(Request.Builder().url("$REPO/releases/latest").head().build())
+            .execute().use { r ->
+                if (r.code !in 300..399) throw ApiError.Server(r.code)
+                r.header("Location").orEmpty()
             }
-            return@withContext Check.Building
-        }
-        Check.UpToDate
+        val tag = location.substringAfterLast("/tag/", "")
+        if (!tag.startsWith("app-v")) return@withContext Check.UpToDate
+        val version = tag.removePrefix("app-v")
+        if (!newer(version, current)) return@withContext Check.UpToDate
+        val apk = "$REPO/releases/download/$tag/alerts-svitlo-$version.apk"
+        // выпуск создаётся вместе с APK, но на всякий случай: файла ещё нет — «ещё собирается»
+        // github.com отвечает переадресацией на хранилище, если файл есть, и 404, если нет
+        val ready = noRedirect.newCall(Request.Builder().url(apk).head().build()).execute().use { it.code in 300..399 }
+        if (ready) Check.Found(version, apk) else Check.Building
     }
 
     suspend fun download(context: Context, url: String): File = withContext(Dispatchers.IO) {
