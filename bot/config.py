@@ -67,6 +67,15 @@ BACKUP_TELEGRAM = os.environ.get("BACKUP_TELEGRAM", "1") == "1"
 HEALTHCHECK_URL = os.environ.get("HEALTHCHECK_URL", "").strip().rstrip("/")
 HEALTHCHECK_INTERVAL = max(30, int(os.environ.get("HEALTHCHECK_INTERVAL", "60")))
 
+# HTTP API для Android-приложения (bot/api.py). API_PORT пусто или 0 — API выключен и
+# команда /app не работает. API_HOST — на каком адресе слушать внутри контейнера; наружу
+# порт открывается только в приватную сеть (Tailscale), см. README. API_PUBLIC_URL —
+# адрес API, как его видит телефон (http://<имя-или-IP-сервера-в-tailnet>:<порт>), он
+# попадает в QR-код; пусто — приложение спросит адрес само.
+API_PORT = int(os.environ.get("API_PORT", "0") or 0)
+API_HOST = os.environ.get("API_HOST", "0.0.0.0").strip() or "0.0.0.0"
+API_PUBLIC_URL = os.environ.get("API_PUBLIC_URL", "").strip().rstrip("/")
+
 # Версия для проверки связи (/ping): коммит и дата сборки. В Docker-образ их кладёт
 # GitHub Actions (build-args GIT_SHA, BUILD_DATE); локально — «dev».
 BOT_VERSION = os.environ.get("BOT_VERSION", "").strip() or "dev"

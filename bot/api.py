@@ -1,0 +1,282 @@
+"""HTTP API для Android-приложения (только чтение).
+
+Работает в том же процессе, что и бот (aiohttp), и включается только переменной
+API_PORT. Наружу порт не открывается: на сервере он доступен лишь внутри приватной
+сети Tailscale (ufw пускает порт только на интерфейсе tailscale0).
+
+Каждый запрос — с заголовком «Authorization: Bearer <токен устройства>». Токен
+выдаёт бот командой /app add <имя> (QR-код), в базе лежит только его sha256.
+Устройство видит данные одного чата — того, где его добавили.
+
+Все данные берутся из того же, что видит бот: последний снимок тревог alerts_loop,
+кэш графиков в базе, журнал тревог. Новых запросов к источникам API не делает.
+"""
+
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from aiohttp import web
+
+from . import alerts, applink, i18n, power
+from .config import TZ
+from .db import DB, Sub
+
+log = logging.getLogger("bot.api")
+
+API_VERSION = 1
+SEEN_EVERY = 60          # last_seen устройства пишем в базу не чаще раза в минуту
+FAIL_LIMIT = 20          # неверных токенов с одного адреса за FAIL_WINDOW — дальше 429
+FAIL_WINDOW = 600
+
+
+@dataclass
+class Deps:
+    """То, что API берёт у бота (main.py). В тестах — подделки."""
+    db: DB
+    current_alerts: Callable[[], Awaitable[dict]]
+    source_name: Callable[[str | None], str]
+    schedule_text: Callable[[Sub], str]
+    stats_text: Callable[[Sub, int], str]
+    describe: Callable[[Sub], str]
+    map_png: Callable[[Sub], Awaitable[bytes]]
+    map24_png: Callable[[Sub, str | None], Awaitable[bytes]]
+    power_name: Callable[[str], str]
+    power_oblast: Callable[[str, str | None], str]
+    version: str = "dev"
+    now: Callable[[], datetime] = lambda: datetime.now(TZ)
+
+
+DEPS = web.AppKey("deps", Deps)
+FAILS = web.AppKey("fails", dict)
+
+
+def _err(status: int, code: str) -> web.Response:
+    return web.json_response({"error": code}, status=status)
+
+
+@web.middleware
+async def auth(request: web.Request, handler):
+    if request.path in ("/api/v1/health",):
+        return await handler(request)
+    deps: Deps = request.app[DEPS]
+    fails: dict[str, list[float]] = request.app[FAILS]
+    ip = request.remote or "?"
+    now = time.monotonic()
+    recent = [t for t in fails.get(ip, []) if now - t < FAIL_WINDOW]
+    if len(recent) >= FAIL_LIMIT:
+        fails[ip] = recent
+        return _err(429, "too_many_attempts")
+    header = request.headers.get("Authorization", "")
+    token = header[7:].strip() if header.startswith("Bearer ") else ""
+    dev = deps.db.app_by_hash(applink.token_hash(token)) if token else None
+    if dev is None:
+        recent.append(now)
+        fails[ip] = recent
+        return _err(401, "bad_token")
+    fails.pop(ip, None)
+    sub = deps.db.get(dev["chat_id"])
+    if sub is None:
+        return _err(404, "chat_not_set_up")
+    wall = time.time()
+    if not dev["last_seen"] or wall - dev["last_seen"] >= SEEN_EVERY:
+        deps.db.app_seen(dev["id"], wall)
+    request["device"], request["sub"] = dev, sub
+    return await handler(request)
+
+
+# ---------- данные (чистые функции, проверяются тестами) ----------
+
+def alert_item(a: dict, lang: str | None) -> dict:
+    typ = a.get("alert_type")
+    return {
+        "key": alerts.alert_key(a),
+        "oblast": a.get("location_oblast"),
+        "oblast_name": i18n.oblast(a.get("location_oblast") or "", lang),
+        "title": a.get("location_title"),
+        "raion": a.get("location_raion"),
+        "place": alerts.place(a, False, lang),
+        "type": typ,
+        "type_name": i18n.t(lang, typ) if typ in alerts.ALERT_TYPES else (typ or i18n.t(lang, "alert_other")),
+        "level": "whole" if alerts.is_whole_oblast(a) else "part",
+        "started_at": a.get("started_at"),
+    }
+
+
+def my_alerts(cur: dict, sub: Sub) -> list[dict]:
+    return [a for a in cur.values() if alerts.matches(a, sub.oblast, sub.raion)]
+
+
+def power_queues(deps: Deps, sub: Sub, from_day: str, days: set[str] | None = None) -> list[dict]:
+    """Графики всех очередей чата: [{src, oblast, name, queue, days: {день: [[c, до], ...]}}]."""
+    manual_days = set(deps.db.overrides(sub.chat_id))
+    out = []
+    for (src, q), by_day in deps.db.schedules_for(sub, from_day).items():
+        if days is not None:
+            by_day = {d: iv for d, iv in by_day.items() if d in days}
+        main = src in ("", sub.main_power)
+        out.append({
+            "src": src or None,
+            "oblast": deps.power_oblast(src, sub.lang) if src else None,
+            "name": deps.power_name(src) if src else None,
+            "queue": q or None,
+            "days": {d: [list(x) for x in iv] for d, iv in by_day.items()},
+            "manual": sorted(d for d in by_day if main and d in manual_days),
+        })
+    return out
+
+
+def power_now(queues: list[dict], now: datetime) -> list[dict]:
+    """По каждой очереди: сейчас без света или нет, ближайшее отключение и включение."""
+    res = []
+    for q in queues:
+        periods = power.outage_periods({d: [tuple(x) for x in iv] for d, iv in q["days"].items()})
+        off_now = next(((s, e) for s, e in periods if s <= now < e), None)
+        nxt = next(((s, e) for s, e in periods if s > now), None)
+        res.append({
+            "src": q["src"], "queue": q["queue"], "oblast": q["oblast"],
+            "off_now": off_now is not None,
+            "on_at": off_now[1].isoformat() if off_now else None,
+            "next_off": nxt[0].isoformat() if nxt else None,
+            "next_on": nxt[1].isoformat() if nxt else None,
+        })
+    return res
+
+
+def settings_data(deps: Deps, sub: Sub) -> dict:
+    return {
+        "oblasts": sub.oblasts,
+        "raion": sub.raion,
+        "power": sub.power_queues,
+        "remind": sub.remind,
+        "remind_up": sub.remind_back,
+        "summary": sub.summary,
+        "quiet": sub.quiet,
+        "lang": i18n.norm(sub.lang),
+        "mute": sorted(sub.muted),
+        "text": deps.describe(sub),
+    }
+
+
+# ---------- обработчики ----------
+
+async def h_health(request: web.Request):
+    return web.json_response({"ok": True, "api": API_VERSION})
+
+
+async def h_me(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    dev, sub = request["device"], request["sub"]
+    return web.json_response({
+        "api": API_VERSION, "version": deps.version,
+        "device": dev["name"], "level": dev["level"],
+        "chat": {"id": sub.chat_id, "title": sub.title}, "lang": i18n.norm(sub.lang),
+    })
+
+
+async def _alerts_payload(deps: Deps, sub: Sub) -> dict:
+    lang = sub.lang
+    try:
+        cur = await deps.current_alerts()
+    except Exception as e:  # noqa: BLE001
+        return {"error": alerts.err_text(e), "items": [], "text": i18n.t(lang, "alerts_api_error",
+                                                                         x=alerts.err_text(e))}
+    mine = my_alerts(cur, sub)
+    text = alerts.fmt_list(mine, sub.oblasts, lang) if mine else i18n.t(lang, "no_alerts")
+    if not sub.oblasts:
+        text = i18n.t(lang, "need_oblast")
+    return {"items": [alert_item(a, lang) for a in mine], "text": text,
+            "source": deps.source_name(lang)}
+
+
+async def h_alerts(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    return web.json_response(await _alerts_payload(deps, request["sub"]))
+
+
+async def h_power(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    sub: Sub = request["sub"]
+    now = deps.now()
+    today = now.date().isoformat()
+    which = request.query.get("day", "all")
+    days = {"today": {today}, "tomorrow": {(now.date() + timedelta(days=1)).isoformat()}}.get(which)
+    return web.json_response({"queues": power_queues(deps, sub, today, days),
+                              "text": deps.schedule_text(sub)})
+
+
+async def h_summary(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    sub: Sub = request["sub"]
+    now = deps.now()
+    queues = power_queues(deps, sub, now.date().isoformat())
+    return web.json_response({
+        "alerts": await _alerts_payload(deps, sub),
+        "power": power_now(queues, now),
+        "time": now.isoformat(),
+    })
+
+
+async def h_stats(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    days = 7 if request.query.get("days") == "7" else 1
+    return web.json_response({"days": days, "text": deps.stats_text(request["sub"], days)})
+
+
+async def h_settings(request: web.Request):
+    return web.json_response(settings_data(request.app[DEPS], request["sub"]))
+
+
+async def h_messages(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    try:
+        after = max(0, int(request.query.get("after", "0")))
+        limit = min(applink.MSG_KEEP, max(1, int(request.query.get("limit", "100"))))
+    except ValueError:
+        return _err(400, "bad_params")
+    return web.json_response({"items": deps.db.app_msgs(request["sub"].chat_id, after, limit)})
+
+
+async def _png(make: Awaitable[bytes]) -> web.Response:
+    try:
+        data = await make
+    except Exception as e:  # noqa: BLE001
+        log.warning("api: карта не нарисовалась: %s", alerts.err_text(e))
+        return _err(503, "map_unavailable")
+    return web.Response(body=data, content_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+async def h_map(request: web.Request):
+    return await _png(request.app[DEPS].map_png(request["sub"]))
+
+
+async def h_map24(request: web.Request):
+    typ = request.query.get("type")
+    return await _png(request.app[DEPS].map24_png(request["sub"], typ if typ in alerts.ALERT_TYPES else None))
+
+
+def make_app(deps: Deps) -> web.Application:
+    app = web.Application(middlewares=[auth])
+    app[DEPS] = deps
+    app[FAILS] = {}
+    app.router.add_get("/api/v1/health", h_health)
+    app.router.add_get("/api/v1/me", h_me)
+    app.router.add_get("/api/v1/summary", h_summary)
+    app.router.add_get("/api/v1/alerts", h_alerts)
+    app.router.add_get("/api/v1/power", h_power)
+    app.router.add_get("/api/v1/stats", h_stats)
+    app.router.add_get("/api/v1/settings", h_settings)
+    app.router.add_get("/api/v1/messages", h_messages)
+    app.router.add_get("/api/v1/map.png", h_map)
+    app.router.add_get("/api/v1/map24.png", h_map24)
+    return app
+
+
+async def start(deps: Deps, host: str, port: int) -> web.AppRunner:
+    runner = web.AppRunner(make_app(deps), access_log=None)   # токены в лог не пишем
+    await runner.setup()
+    await web.TCPSite(runner, host, port).start()
+    log.info("API приложения слушает %s:%s", host, port)
+    return runner

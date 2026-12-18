@@ -3,7 +3,7 @@
     docker run --rm -i ghcr.io/testbox017-lab/alerts_bot python - < tools/smoke.py
 
 Без сети и без Telegram: все модули импортируются, база создаётся и мигрирует,
-карта рисуется со шрифтом (fonts-dejavu-core), данные карты на месте.
+карта рисуется со шрифтом (fonts-dejavu-core), данные карты на месте, QR-код для /app.
 Падает с ненулевым кодом, если в образе чего-то не хватает.
 """
 
@@ -31,6 +31,8 @@ def main() -> int:
     gif = alertmap.animate([(ob, 0, 3600)], 0, 7200, lang="uk", label=str)
     assert gif[:6] == b"GIF89a", "анимация не нарисовалась"
     assert i18n.t("ru", "no_alerts")
+    from bot import applink
+    assert applink.qr_png(applink.link_uri("smoke"))[:4] == b"\x89PNG", "нет qrcode — /app add не пришлёт QR"
     print(f"smoke ok: карта {len(png) // 1024} КБ, анимация {len(gif) // 1024} КБ")
     return 0
 
