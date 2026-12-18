@@ -194,8 +194,8 @@ python3 ~/alerts_backup/offsite_backup.py --host root@<IP_OVH> --key ~/.ssh/aler
 
 ## Android-приложение (API)
 
-Готовится Android-приложение — «второй экран» Telegram-чата.
-Первый шаг уже в боте: HTTP API только для чтения (`bot/api.py`) и привязка телефона
+Android-приложение — «второй экран» Telegram-чата.
+В боте — HTTP API только для чтения (`bot/api.py`) и привязка телефона
 командой `/app`. Пока в `.env` нет `API_PORT`, API выключен и `/app` отвечает, что приложение
 не включено.
 
@@ -211,19 +211,51 @@ API (`Authorization: Bearer <токен>`): `GET /api/v1/me`, `/summary` (тре
 `/map.png`, `/map24.png?type=…`; `/api/v1/health` — без токена. Новых запросов к
 источникам тревог и графиков API не делает. 20 неверных токенов с одного адреса за 10 мин — 429.
 
-**Доступ только через Tailscale.** Наружу порт не открывается: сервер и телефоны в одной
-tailnet, ufw пускает порт API только на интерфейсе `tailscale0`. На сервере (разово, вручную):
+**Доступ только через Tailscale.** Наружу порт не открывается. Контейнер слушает порт только
+на `127.0.0.1` сервера, а Tailscale пересылает к нему подключения из tailnet (`tailscale serve`).
+Так порт не зависит от ufw (Docker обходит его правила) и от того, успел ли Tailscale подняться
+до Docker при загрузке. На сервере (разово, вручную):
 
 ```bash
-# docker-compose.yml, сервис bot: порт контейнера на адрес сервера в tailnet
+curl -fsSL https://tailscale.com/install.sh | sh
+tailscale up                                   # войти в свою tailnet по ссылке
+tailscale serve --bg --tcp=8081 tcp://127.0.0.1:8081   # переживает перезагрузку
+tailscale ip -4                                # адрес сервера в tailnet, 100.x.y.z
+
+# docker-compose.yml, сервис bot:
 #    ports:
-#      - "100.x.y.z:8081:8081"
+#      - "127.0.0.1:8081:8081"
 # .env
 API_PORT=8081
-API_PUBLIC_URL=http://100.x.y.z:8081      # или MagicDNS-имя сервера
-ufw allow in on tailscale0 to any port 8081 proto tcp
+API_PUBLIC_URL=http://100.x.y.z:8081           # или MagicDNS-имя сервера
 docker compose up -d --force-recreate
 ```
+
+Проверка с телефона (Tailscale включён): `http://100.x.y.z:8081/api/v1/health` → `{"ok": true, …}`.
+
+### Приложение
+
+Код — в папке `android/` (Kotlin + Jetpack Compose, Android 16+). Вкладки: зведення (тривоги +
+світло зараз), тривоги і статистика, графік світла, карта (зараз / за добу), стрічка повідомлень
+бота, налаштування чату. Подключение — кнопкой «📷 Сканувати QR-код» и QR из `/app add`
+(на телефоне должен быть включён Tailscale). В фоне приложение ничего не опрашивает.
+
+Сборка — GitHub Actions (`.github/workflows/android.yml`): на PR — debug-APK в артефактах,
+после мержа в `main` с изменениями в `android/` — подписанный APK в выпуске `app-vX.Y.Z`
+(номер — следующий после последнего тега, ручной тег `app-vX.Y.Z` тоже работает).
+Скачать APK на телефон из [Releases](https://github.com/testbox017-lab/alerts_bot/releases) и открыть;
+дальше — кнопка «🔄 Перевірити оновлення» в приложении.
+
+Для подписи один раз создать ключ (нужен JDK 17+) и положить его в секреты репозитория
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`;
+файл ключа хранить у себя — без того же ключа обновления не встанут поверх:
+
+```bash
+keytool -genkeypair -v -keystore alerts-release.jks -alias alerts -keyalg RSA -keysize 4096 -validity 10000
+base64 -w0 alerts-release.jks      # Windows: [Convert]::ToBase64String([IO.File]::ReadAllBytes("alerts-release.jks"))
+```
+
+Без секретов выпуск пропускается с предупреждением.
 
 ## Сколько пользователей выдержит
 

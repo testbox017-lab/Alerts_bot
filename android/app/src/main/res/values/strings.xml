@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Тривоги і світло</string>
+
+    <string name="link_title">Підключення до бота</string>
+    <string name="link_text">У чаті з ботом @alerts_svitlo_bot (у групі — адмін) надішліть /app add Мій телефон і відскануйте QR-код, який прийде. Tailscale на телефоні має бути ввімкнено.</string>
+    <string name="link_scan">📷 Сканувати QR-код</string>
+    <string name="link_scan_prompt">Наведіть камеру на QR-код від бота</string>
+    <string name="link_url_hint">Адреса бота, напр. http://100.64.0.1:8081</string>
+    <string name="link_need_url">У QR-коді немає адреси бота — впишіть її вручну і відскануйте ще раз.</string>
+    <string name="link_bad_qr">Це не QR-код від бота.</string>
+    <string name="link_checking">Перевіряю зв\'язок з ботом…</string>
+
+    <string name="tab_summary">Зведення</string>
+    <string name="tab_alerts">Тривоги</string>
+    <string name="tab_power">Світло</string>
+    <string name="tab_map">Карта</string>
+    <string name="tab_feed">Стрічка</string>
+    <string name="tab_settings">Ще</string>
+
+    <string name="refresh">🔄 Оновити</string>
+    <string name="loading">Завантаження…</string>
+    <string name="alerts_now">🚨 Тривоги зараз</string>
+    <string name="power_now">💡 Світло</string>
+    <string name="source">Джерело: %1$s</string>
+    <string name="queue">Черга %1$s</string>
+    <string name="queue_ob">%1$s, черга %2$s</string>
+    <string name="off_now">🔴 Зараз без світла, мають дати о %1$s</string>
+    <string name="on_now">🟢 Зараз світло є</string>
+    <string name="next_off">Наступне відключення: %1$s – %2$s</string>
+    <string name="no_next">Відключень за графіком не видно</string>
+    <string name="map_now">Зараз</string>
+    <string name="map_24">За добу</string>
+    <string name="feed_empty">Повідомлень від бота ще немає. Тут з\'являться тривоги, відбої та нагадування, які бот надсилає в чат.</string>
+
+    <string name="device">📱 %1$s · чат «%2$s»</string>
+    <string name="versions">Версія додатку %1$s · бот %2$s</string>
+    <string name="settings_title">⚙️ Налаштування чату</string>
+    <string name="settings_hint">Змінювати налаштування з додатку можна буде в наступному оновленні. Поки — кнопкою ⚙️ у боті.</string>
+    <string name="check_updates">🔄 Перевірити оновлення</string>
+    <string name="update_none">Встановлено останню версію.</string>
+    <string name="update_building">Нова версія ще збирається, перевірте через 3–5 хвилин.</string>
+    <string name="update_found">Доступна версія %1$s. Завантажити й встановити?</string>
+    <string name="update_downloading">Завантажую оновлення…</string>
+    <string name="update_failed">Не вдалося перевірити оновлення: %1$s</string>
+    <string name="update_allow">Дозвольте встановлювати додатки з «Тривоги і світло» і натисніть ще раз.</string>
+    <string name="install">Встановити</string>
+    <string name="unlink">Відключити телефон від бота</string>
+    <string name="unlink_confirm">Відключити? Щоб підключити знову, знадобиться новий QR-код (/app add).</string>
+    <string name="yes">Так</string>
+    <string name="cancel">Скасувати</string>
+
+    <string name="err_network">Немає зв\'язку з ботом. Чи ввімкнено Tailscale? (%1$s)</string>
+    <string name="err_token">Телефон відключено від бота. Підключіть його знову: /app add у чаті.</string>
+    <string name="err_server">Бот відповів помилкою %1$d.</string>
+</resources>

@@ -135,13 +135,22 @@ row Docker marks the container `unhealthy` with the reason (see `docker inspect`
 
 ## Android app (API)
 
-An Android companion app is planned (a "second screen" of a Telegram chat). The first step is in the bot:
+An Android companion app (a "second screen" of a Telegram chat). The bot has
 a read-only HTTP API (`bot/api.py`) and phone linking with `/app add <name>` (QR code with a device
 token, deleted after 5 min; only its sha256 is stored), `/app list`, `/app revoke <name>`. Group chats:
 admins only. Requests carry `Authorization: Bearer <token>`; endpoints: `/api/v1/me`, `/summary`,
 `/alerts`, `/power`, `/stats`, `/settings`, `/messages`, `/map.png`, `/map24.png`, `/health` (no token).
-The port is exposed only inside a Tailscale tailnet (compose `ports: "100.x.y.z:8081:8081"`,
-`ufw allow in on tailscale0 to any port 8081`), never to the internet.
+The port is never exposed to the internet: compose binds it to `127.0.0.1:8081:8081` and Tailscale forwards
+tailnet connections to it (`tailscale serve --bg --tcp=8081 tcp://127.0.0.1:8081`, survives reboots;
+Docker bypasses ufw, so ufw rules are not relied on). `API_PUBLIC_URL=http://100.x.y.z:8081`.
+
+The app lives in `android/` (Kotlin + Jetpack Compose, Android 16+): summary, alerts + stats, power
+schedule, map (now / 24 h), bot message feed, chat settings; linking by scanning the `/app add` QR code.
+No background polling. GitHub Actions (`.github/workflows/android.yml`) builds a debug APK on PRs; after a
+merge to `main` touching `android/` it signs a release APK and publishes release `app-vX.Y.Z` (next patch
+after the last tag; a manual `app-vX.Y.Z` tag works too). Signing secrets: `ANDROID_KEYSTORE_BASE64`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (without them the release is
+skipped). The app updates itself via the "🔄 Check for updates" button.
 
 ## Manual run / development
 

@@ -1,0 +1,36 @@
+package ua.alertsvitlo.app
+
+import android.content.Context
+
+/** Адрес бота и токен устройства. Хранятся только в приложении (MODE_PRIVATE, без бэкапа). */
+class Prefs(context: Context) {
+    private val sp = context.getSharedPreferences("link", Context.MODE_PRIVATE)
+
+    var url: String
+        get() = sp.getString("url", "") ?: ""
+        set(v) = sp.edit().putString("url", v).apply()
+
+    var token: String
+        get() = sp.getString("token", "") ?: ""
+        set(v) = sp.edit().putString("token", v).apply()
+
+    val linked: Boolean get() = url.isNotBlank() && token.isNotBlank()
+
+    fun clear() = sp.edit().clear().apply()
+}
+
+/** Ссылка из QR-кода бота: alertsvitlo://link?t=<токен>&u=<адрес API>. */
+data class LinkInfo(val token: String, val url: String?)
+
+fun parseLink(raw: String): LinkInfo? {
+    val uri = android.net.Uri.parse(raw.trim())
+    if (uri.scheme != "alertsvitlo" || uri.host != "link") return null
+    val token = uri.getQueryParameter("t")?.takeIf { it.isNotBlank() } ?: return null
+    return LinkInfo(token, uri.getQueryParameter("u")?.takeIf { it.isNotBlank() }?.let(::normUrl))
+}
+
+/** «100.64.0.1:8081» → «http://100.64.0.1:8081», без «/» в конце. */
+fun normUrl(s: String): String {
+    val t = s.trim().trimEnd('/')
+    return if (t.startsWith("http://") || t.startsWith("https://")) t else "http://$t"
+}

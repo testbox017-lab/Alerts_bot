@@ -3,7 +3,9 @@ name: Test, build & deploy
 on:
   push:
     branches: [main]
+    paths-ignore: ["android/**", ".github/workflows/android.yml"]   # приложение собирает android.yml
   pull_request:
+    paths-ignore: ["android/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 env:
