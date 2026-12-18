@@ -469,6 +469,15 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onUnlink: () -> Unit) {
                 Text(stringResource(R.string.only_alerts), Modifier.weight(1f))
                 Switch(checked = onlyAlerts, onCheckedChange = { onlyAlerts = it; prefs.onlyAlerts = it })
             }
+            // системные настройки уведомлений приложения: выключить всё или отдельный канал, звук
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                ctx.startActivity(
+                    Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                )
+            }) {
+                Text(stringResource(R.string.notif_settings))
+            }
             HorizontalDivider()
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
                 updStatus = ctx.getString(R.string.loading)
