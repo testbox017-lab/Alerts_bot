@@ -1,0 +1,111 @@
+package ua.alertsvitlo.app
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.widget.RemoteViews
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/**
+ * Виджет главного экрана: тревоги в областях чата и свет по первой очереди.
+ * Обновляется: системой раз в 30 мин (updatePeriodMillis), при открытии приложения и после push
+ * (после тревоги/відбою — сразу, после остального — не чаще раза в 5 мин). Своих таймеров нет.
+ */
+class AlertsWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        val done = goAsync()
+        Push.scope.launch {
+            try {
+                Widget.refresh(context)
+            } finally {
+                done.finish()
+            }
+        }
+    }
+}
+
+object Widget {
+    private const val MIN_GAP_MS = 5 * 60 * 1000L
+    private val HM = DateTimeFormatter.ofPattern("HH:mm")
+
+    private fun ids(context: Context): IntArray =
+        AppWidgetManager.getInstance(context).getAppWidgetIds(ComponentName(context, AlertsWidget::class.java))
+
+    /** После push: тревоги/відбої — сразу, остальное — не чаще раза в 5 мин (батарея). */
+    fun afterPush(context: Context, kind: String) {
+        if (ids(context).isEmpty()) return
+        val sp = context.getSharedPreferences("widget", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (kind !in setOf("alert", "clear") && now - sp.getLong("at", 0) < MIN_GAP_MS) return
+        Push.scope.launch { refresh(context) }
+    }
+
+    /** Открыли приложение — обновить виджет, если он есть. */
+    fun onAppOpen(context: Context) {
+        if (ids(context).isNotEmpty()) Push.scope.launch { refresh(context) }
+    }
+
+    suspend fun refresh(context: Context) {
+        val ids = ids(context)
+        if (ids.isEmpty()) return
+        context.getSharedPreferences("widget", Context.MODE_PRIVATE).edit()
+            .putLong("at", System.currentTimeMillis()).apply()
+        val prefs = Prefs(context)
+        val (alerts, power) = if (!prefs.linked) {
+            context.getString(R.string.widget_not_linked) to ""
+        } else {
+            try {
+                val d = Api(prefs.url, prefs.token).summary()
+                alertsLine(context, d) to powerLine(context, d)
+            } catch (e: Exception) {
+                // нет связи (Tailscale выключен и т. п.) — так и пишем, время показывает, когда проверяли
+                context.getString(R.string.widget_offline) to ""
+            }
+        }
+        val time = LocalTime.now(ZoneId.of("Europe/Kyiv")).format(HM)
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val views = RemoteViews(context.packageName, R.layout.widget).apply {
+            setTextViewText(R.id.w_alerts, alerts)
+            setTextViewText(R.id.w_power, power)
+            setTextViewText(R.id.w_time, time)
+            setOnClickPendingIntent(R.id.w_root, open)
+        }
+        AppWidgetManager.getInstance(context).updateAppWidget(ids, views)
+    }
+
+    /** «🟢 Тривог немає» или «🔴 Чернігівська · 🟡 Сумська (2)». */
+    private fun alertsLine(context: Context, d: JSONObject): String {
+        val items = d.optJSONObject("alerts")?.optJSONArray("items") ?: return ""
+        if (items.length() == 0) return context.getString(R.string.widget_no_alerts)
+        val by = LinkedHashMap<String, MutableList<JSONObject>>()
+        for (i in 0 until items.length()) {
+            val a = items.getJSONObject(i)
+            by.getOrPut(a.optString("oblast_name")) { mutableListOf() }.add(a)
+        }
+        return by.entries.joinToString(" · ") { (name, list) ->
+            if (list.any { it.optString("level") == "whole" }) "🔴 $name" else "🟡 $name (${list.size})"
+        }
+    }
+
+    /** Свет по первой очереди: «🔌 Без світла до 16:00» / «💡 Відключення 18:00–20:00». */
+    private fun powerLine(context: Context, d: JSONObject): String {
+        val q = d.optJSONArray("power")?.optJSONObject(0) ?: return ""
+        if (q.optString("queue").isBlank()) return ""
+        return when {
+            q.optBoolean("off_now") -> context.getString(R.string.widget_off, q.optString("queue"), hm(q.optString("on_at")))
+            q.optString("next_off").isNotBlank() ->
+                context.getString(R.string.widget_next, q.optString("queue"), hm(q.optString("next_off")), hm(q.optString("next_on")))
+            else -> context.getString(R.string.widget_on, q.optString("queue"))
+        }
+    }
+}

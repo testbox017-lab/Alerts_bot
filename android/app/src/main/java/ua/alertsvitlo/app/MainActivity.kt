@@ -85,6 +85,11 @@ class MainActivity : ComponentActivity() {
     /** Нажатый push: его текст (карточкой сверху) и вид (какую вкладку открыть). */
     private val pushText = mutableStateOf<Opened?>(null)
 
+    override fun onResume() {
+        super.onResume()
+        Widget.onAppOpen(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
