@@ -14,7 +14,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 /**
- * Виджет главного экрана: тревоги в областях чата и свет по первой очереди.
+ * Виджет главного экрана: тревоги в областях чата и свет по всем очередям.
  * Обновляется: системой раз в 30 мин (updatePeriodMillis), при открытии приложения и после push
  * (после тревоги/відбою — сразу, после остального — не чаще раза в 5 мин). Своих таймеров нет.
  */
@@ -100,15 +100,21 @@ object Widget {
         }
     }
 
-    /** Свет по первой очереди: «🔌 Без світла до 16:00» / «💡 Відключення 18:00–20:00». */
+    /** Свет по всем очередям чата, каждая с новой строки:
+     *  «🔌 Черга 1.1: без світла до 16:00» / «💡 Черга 3.2 (Київська): відключення 18:00–20:00». */
     private fun powerLine(context: Context, d: JSONObject): String {
-        val q = d.optJSONArray("power")?.optJSONObject(0) ?: return ""
-        if (q.optString("queue").isBlank()) return ""
-        return when {
-            q.optBoolean("off_now") -> context.getString(R.string.widget_off, q.optString("queue"), hm(q.optString("on_at")))
-            q.optString("next_off").isNotBlank() ->
-                context.getString(R.string.widget_next, q.optString("queue"), hm(q.optString("next_off")), hm(q.optString("next_on")))
-            else -> context.getString(R.string.widget_on, q.optString("queue"))
+        val pw = d.optJSONArray("power") ?: return ""
+        val qs = (0 until pw.length()).map { pw.getJSONObject(it) }.filter { it.optString("queue").isNotBlank() }
+        val manyOblasts = qs.map { it.optString("oblast") }.distinct().size > 1
+        return qs.joinToString("\n") { q ->
+            val label = q.optString("queue") +
+                (if (manyOblasts && q.optString("oblast").isNotBlank()) " (${q.optString("oblast")})" else "")
+            when {
+                q.optBoolean("off_now") -> context.getString(R.string.widget_off, label, hm(q.optString("on_at")))
+                q.optString("next_off").isNotBlank() ->
+                    context.getString(R.string.widget_next, label, hm(q.optString("next_off")), hm(q.optString("next_on")))
+                else -> context.getString(R.string.widget_on, label)
+            }
         }
     }
 }
