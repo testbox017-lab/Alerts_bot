@@ -123,12 +123,25 @@ While the secrets are not set, the deploy step is skipped with a warning.
 | `POSSIBLE_AS_OFF` | 1 | `1` treats "possible outage" slots as outages, `0` ignores them |
 | `HEALTHCHECK_URL` | — | external heartbeat (e.g. a [healthchecks.io](https://healthchecks.io) check URL, period 1 min, grace 5 min): pinged while all background loops are alive, `…/fail` if one is stuck; empty = off |
 | `HEALTHCHECK_INTERVAL` | 60 | heartbeat interval, seconds (min 30) |
+| `API_PORT` | — | port of the read-only HTTP API for the Android app (`bot/api.py`); empty = API and `/app` off |
+| `API_HOST` | 0.0.0.0 | address the API listens on inside the container |
+| `API_PUBLIC_URL` | — | API address as the phone sees it (e.g. `http://100.x.y.z:8081` in Tailscale); goes into the QR code |
 
 The container also has a Docker **healthcheck**: every 30 s the bot writes `data/health.json` (what `/ping`
 shows: background loops alive, alerts being polled, not stuck on a backup alert source for over 10 min, power schedules of
 the chosen oblasts loading), and `python -m bot.selfcheck` checks it once a minute. After three failures in a
 row Docker marks the container `unhealthy` with the reason (see `docker inspect`), so any container monitor
 (here: Monitor-bot) reports it. No ports are opened.
+
+## Android app (API)
+
+An Android companion app is planned (a "second screen" of a Telegram chat). The first step is in the bot:
+a read-only HTTP API (`bot/api.py`) and phone linking with `/app add <name>` (QR code with a device
+token, deleted after 5 min; only its sha256 is stored), `/app list`, `/app revoke <name>`. Group chats:
+admins only. Requests carry `Authorization: Bearer <token>`; endpoints: `/api/v1/me`, `/summary`,
+`/alerts`, `/power`, `/stats`, `/settings`, `/messages`, `/map.png`, `/map24.png`, `/health` (no token).
+The port is exposed only inside a Tailscale tailnet (compose `ports: "100.x.y.z:8081:8081"`,
+`ufw allow in on tailscale0 to any port 8081`), never to the internet.
 
 ## Manual run / development
 

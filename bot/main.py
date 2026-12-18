@@ -16,7 +16,7 @@ from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile, BufferedInputFile)
 
-from . import alertmap, alerts, backup, config, digest, health, i18n, places, power, selfcheck, sender, ukrainealarm
+from . import alertmap, alerts, api, applink, backup, config, digest, health, i18n, places, power, selfcheck, sender, ukrainealarm
 from .config import TZ
 from .db import DB, Sub, power_fields
 from .regions import OBLASTS, POWER_SOURCES, is_static, sources_for_oblast
@@ -103,6 +103,21 @@ async def send(chat_id: int, text: str):
         chat_id = await _send_part(chat_id, part, silent, kb_menu)
         if chat_id is None:
             return
+    app_feed(chat_id, text)
+
+
+# чаты, к которым привязано Android-приложение (/app add): им сообщения бота копируются
+# в ленту приложения (GET /api/v1/messages). Обновляется при /app add и /app revoke.
+app_chats: set[int] = set()
+
+
+def app_feed(chat_id: int, text: str):
+    if chat_id not in app_chats:
+        return
+    try:
+        db.app_msg_put(chat_id, time.time(), applink.kind_of(text), str(text), applink.MSG_KEEP)
+    except Exception as e:  # noqa: BLE001
+        log.warning("лента приложения: %s", e)
 
 
 async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | None:
@@ -932,6 +947,23 @@ def topic_of(m) -> int | None:
     return getattr(m, "message_thread_id", None) if getattr(m, "is_topic_message", None) else None
 
 
+async def map_image(cur: dict, sub: Sub | None) -> tuple[bytes, list, datetime]:
+    """Картинка карты тревог по снимку cur -> (png, состояния областей, момент)."""
+    lang = sub.lang if sub else None
+    # поиск громад (похожие названия) и рисование — не в цикле событий, чтобы не тормозить опросы
+    pic = await asyncio.to_thread(alertmap.analyze, list(cur.values()))
+    mine = sub.oblasts if sub else []
+    now = datetime.now(TZ)
+    png = await asyncio.to_thread(alertmap.render, pic.states, mine, lang, pic.areas, pic.loose,
+                                  pic.approx, now.strftime("%d.%m.%Y %H:%M"))
+    return png, pic.states, now
+
+
+async def map_png(sub: Sub | None) -> bytes:
+    """Карта тревог сейчас — для приложения (GET /api/v1/map.png)."""
+    return (await map_image(await current_alerts(), sub))[0]
+
+
 async def send_map(chat_id: int, sub: Sub | None, topic: int | None = None):
     """Карта тревог по всей Украине из последнего снимка (без лишних запросов к API)."""
     lang = sub.lang if sub else None
@@ -940,14 +972,9 @@ async def send_map(chat_id: int, sub: Sub | None, topic: int | None = None):
     except Exception as e:  # noqa: BLE001
         return await bot.send_message(chat_id, T(lang, "alerts_api_error", x=alerts.err_text(e)),
                                       message_thread_id=topic)
-    # поиск громад (похожие названия) и рисование — не в цикле событий, чтобы не тормозить опросы
-    pic = await asyncio.to_thread(alertmap.analyze, list(cur.values()))
-    states = pic.states
     mine = sub.oblasts if sub else []
-    now = datetime.now(TZ)
     try:
-        png = await asyncio.to_thread(alertmap.render, states, mine, lang, pic.areas, pic.loose,
-                                      pic.approx, now.strftime("%d.%m.%Y %H:%M"))
+        png, states, now = await map_image(cur, sub)
     except Exception as e:  # noqa: BLE001
         log.exception("карта тревог")
         return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
@@ -968,6 +995,21 @@ def history_kb(types: list[str], typ: str | None, lang: str | None) -> InlineKey
         rows += chunk(btns, 1)
     rows.append([(T(lang, "gif_btn"), "map:gif"), (T(lang, "map_now_btn"), "map")])
     return kb(rows)
+
+
+async def map24_png(sub: Sub | None, typ: str | None = None) -> bytes:
+    """Карта тревог за сутки — для приложения (GET /api/v1/map24.png)."""
+    lang = sub.lang if sub else None
+    now = datetime.now(TZ)
+    start = now - timedelta(days=1)
+    since, until = start.timestamp(), now.timestamp()
+    period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
+    rows = db.alert_rows(since)
+    if typ in alerts.ALERT_TYPES:
+        rows = [r for r in rows if r[0].get("alert_type") == typ]
+        period = f"{type_name(typ, lang)} · {period}"
+    hist = await asyncio.to_thread(alertmap.history, rows, since, until)
+    return await asyncio.to_thread(alertmap.render_history, hist, sub.oblasts if sub else [], lang, period)
 
 
 async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = None,
@@ -2087,6 +2129,78 @@ async def cb_check(c: CallbackQuery):
         pass
 
 
+# ---------- Android-приложение (/app) ----------
+async def delete_later(chat_id: int, message_id: int, delay: float):
+    await asyncio.sleep(delay)
+    try:
+        await bot.delete_message(chat_id, message_id)
+    except Exception as e:  # noqa: BLE001
+        log.info("не удалось удалить сообщение %s в %s: %s", message_id, chat_id, e)
+
+
+def app_list_text(chat_id: int, lang: str | None) -> str:
+    devs = db.app_devices(chat_id)
+    if not devs:
+        return T(lang, "app_list_empty")
+    lines = [T(lang, "app_list_head")]
+    for d in devs:
+        seen = (T(lang, "app_seen", x=f"{datetime.fromtimestamp(d['last_seen'], TZ):%d.%m %H:%M}")
+                if d["last_seen"] else T(lang, "app_never"))
+        lines.append(T(lang, "app_list_item", name=d["name"], seen=seen))
+    return "\n".join(lines)
+
+
+@dp.message(Command("app"))
+async def cmd_app(m: Message, command: CommandObject):
+    lang = lang_of(m.chat.id)
+    if not config.API_PORT:
+        return await reply(m, T(lang, "app_off"))
+    if not await guard(m):
+        return
+    if not db.get(m.chat.id):
+        return await reply(m, T(lang, "not_set_up"))
+    verb, _, rest = (command.args or "").strip().partition(" ")
+    verb = verb.lower()
+    if verb == "add":
+        name = applink.clean_name(rest)
+        if not name:
+            return await reply(m, T(lang, "app_name_bad"))
+        devs = db.app_devices(m.chat.id)
+        if len(devs) >= applink.MAX_DEVICES and name not in {d["name"] for d in devs}:
+            return await reply(m, T(lang, "app_too_many", n=applink.MAX_DEVICES))
+        token = applink.new_token()
+        db.app_add(m.chat.id, name, applink.token_hash(token), time.time())
+        app_chats.add(m.chat.id)
+        png = applink.qr_png(applink.link_uri(token, config.API_PUBLIC_URL))
+        msg = await m.answer_photo(BufferedInputFile(png, "app_link.png"),
+                                   caption=T(lang, "app_qr", name=name, min=applink.QR_TTL // 60))
+        t = asyncio.create_task(delete_later(m.chat.id, msg.message_id, applink.QR_TTL))
+        _bg_tasks.add(t)
+        t.add_done_callback(_bg_tasks.discard)
+        return
+    if verb == "list":
+        return await reply(m, app_list_text(m.chat.id, lang))
+    if verb == "revoke":
+        name = applink.clean_name(rest)
+        if name and db.app_revoke(m.chat.id, name):
+            if not db.app_devices(m.chat.id):
+                app_chats.discard(m.chat.id)
+            return await reply(m, T(lang, "app_revoked", name=name))
+        return await reply(m, T(lang, "app_not_found", name=rest.strip()))
+    await reply(m, T(lang, "app_usage"))
+
+
+def api_deps() -> api.Deps:
+    return api.Deps(
+        db=db, current_alerts=current_alerts,
+        source_name=lambda lang: alerts.source_name(None, lang),
+        schedule_text=schedule_text, stats_text=stats_text, describe=describe,
+        map_png=map_png, map24_png=map24_png,
+        power_name=power_name, power_oblast=power_oblast,
+        version=config.BOT_VERSION,
+    )
+
+
 @dp.message(F.chat.type == "private")
 async def fallback(m: Message):
     # любое непонятное сообщение в личке возвращает кнопки меню
@@ -2213,6 +2327,8 @@ async def main():
     bot = Bot(config.BOT_TOKEN)
     http = aiohttp.ClientSession()
     await set_commands()
+    app_chats.update(db.app_chats())
+    api_runner = await api.start(api_deps(), config.API_HOST, config.API_PORT) if config.API_PORT else None
     loops = [power_loop, reminder_loop, summary_loop, alerts_loop, backup_loop, heartbeat_loop, selfcheck_loop]
     tasks = [asyncio.create_task(supervise(f)) for f in loops]
     try:
@@ -2220,5 +2336,7 @@ async def main():
     finally:
         for t in tasks:
             t.cancel()
+        if api_runner:
+            await api_runner.cleanup()
         await http.close()
         await bot.session.close()

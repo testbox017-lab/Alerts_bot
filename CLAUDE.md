@@ -33,6 +33,8 @@ bot/
   selfcheck.py    состояние для мониторинга: data/health.json + HEALTHCHECK контейнера (python -m bot.selfcheck)
   health.py       проверка связи /ping: замеры запросов (Probe), статусы 🟢🟡🔴, текст отчёта
   backup.py       ежедневная копия базы в data/backups + файл владельцу в Telegram, /backup
+  api.py          HTTP API для Android-приложения (только чтение, aiohttp, включается API_PORT), Deps — что берёт у main
+  applink.py      привязка телефона: токен устройства (в базе sha256), QR-код (qrcode), вид сообщения по значку
   db.py           SQLite: subs, overrides (ручные графики /svet), sched (кэш), settings, sent, alert_log (журнал тревог), power_log (часы без света по дням)
 tests/            pytest, без сети
 tools/make_map_data.py контуры областей для карты из Natural Earth admin-1
@@ -48,7 +50,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 197 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 218 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
@@ -66,7 +68,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 `BOT_TOKEN`, `ALERTS_TOKEN` (alerts.in.ua), `UKRAINEALARM_TOKEN`, `ALERTS_SOURCE`, `ADMIN_IDS`,
 `ALERTS_POLL_SECONDS`, `UKRAINEALARM_POLL_SECONDS`,
 `POWER_POLL_SECONDS`, `POWER_UNREACHABLE_MIN`, `POWER_STALE_HOURS`, `DEFAULT_REMIND`, `DEFAULT_SUMMARY`, `ALERT_LOG_DAYS`, `POSSIBLE_AS_OFF`,
-`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`, `HEALTHCHECK_URL`, `HEALTHCHECK_INTERVAL`. Описание — в `bot/config.py` и `.env.example`.
+`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `API_PORT`, `API_HOST`, `API_PUBLIC_URL`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`, `HEALTHCHECK_URL`, `HEALTHCHECK_INTERVAL`. Описание — в `bot/config.py` и `.env.example`.
 
 **После изменения `.env` на сервере:** `cd ~/alerts_bot && docker compose up -d --force-recreate` (простой `restart` не перечитывает `.env`).
 
@@ -124,6 +126,8 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - Херсон: постоянный ГПВ Херсонобленерго как справка (`static:kherson`), без напоминаний.
 - проверка кода (2026-12-13): Херсон-справка не считается второй очередью в напоминаниях, `/svet clear` оставляет кнопки, `/map <текст>` — карта за сутки только для `24`/`доба`/`сутки`.
 
+- Android-приложение, этап 2 (2026-12-18): `bot/api.py` (чтение: me, summary, alerts, power, stats, settings, messages, map.png, map24.png), `/app add|list|revoke` с QR (`bot/applink.py`), таблицы `app_devices` (хеш токена, уровень read/full, FCM) и `app_msgs` (последние 300 сообщений бота в чаты с телефонами, `main.app_feed` из `send`). План: Claude Doc «План Android-приложения Alerts_bot» (https://claude.ai/artifact/6nApU3nNqMqYeLfmfE6iPq), 9 этапов.
+
 ## Принятые решения и почему
 
 **Источники тревог.** Цепочка alerts.in.ua → ukrainealarm → siren.pp.ua (зеркало без ключа, всегда последнее); источник без ключа пропускается; после 3 ошибок подряд — следующий.
@@ -160,6 +164,8 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 **Свет по нескольким областям.** `subs.power` — поставщики через запятую (до 5, первый — главный), `subs.queue` — `поставщик:очередь` через запятую (`chernihiv:1.1,kyiv:3.2`). Старый формат `1.1,3.2` переводится в новый при запуске (`DB._migrate_queues`), а `Sub.power_queues` на всякий случай относит очередь без `поставщик:` к главному. Ручные правки `/svet` — только главному поставщику. Ключи напоминаний у очередей главного поставщика прежние (`1.1|…`), у остальных — `kyiv:3.2|…`, чтобы после обновления не было повторов. Кнопки: `pw:home/add/all/done/-`, `pw:k:<src>` (добавить), `pw:o:<src>` (очереди), `pw:rm:<src>`, `q:<src>:<q>`, `qd:<src>`, `all:<src>:<0|1>`; старые `pw:<src>`, `q:<q>`, `qd`, `all:<n>` из прежних сообщений тоже работают.
 
 **Районы и громады (кнопки).** Справочник — `/regions` ukrainealarm (сначала зеркало siren.pp.ua без ключа, чтобы не тратить лимит ключа; кэш сутки, последнее дерево — в `settings.regions_tree`). В `subs.raion` через запятую: `Область/Район` (весь район), `Область/Район/Громада` (громада + тревоги на весь её район), `Область//Громада` (без района); элемент без `/` — старый ручной фильтр `/raion текст`, действует на все области (подстрока). Кнопочный выбор действует только на свою область: область без выбора получает все тревоги. Сравнение по основе названия («бахмацька») с начала слова — названия в alerts.in.ua и ukrainealarm могут отличаться окончанием.
+
+**Android-приложение.** Схема как у приложения Monitor-bot (навык telegram-bot-android-app): приложение — спутник Telegram-чата, вся логика в боте. Kotlin + Compose в `android/`, minSdk 36 (у семьи Android 16–17). Доступ к API только через Tailscale (ufw — порт лишь на `tailscale0`, родные тоже ставят Tailscale), домена/HTTPS нет. Токен устройства — QR из `/app add`, сообщение удаляется через 5 мин, в базе только sha256. Push — FCM на каждое сообщение бота с видом (alert/clear/power/schedule/report/action; без значка — тревога). В фоне приложение ничего не опрашивает (без WorkManager/будильников). Менять настройки из приложения — да (этап 5, `/app full`, подтверждение + биометрия, итог в чат «📱 З додатку»).
 
 **Мониторинг состояния (healthcheck).** Monitor-bot на Hetzner ходит на OVH только через ограниченного агента
 (SSH-ключ с `command=…,restrict`), ufw открыт только для SSH — поэтому не HTTP-эндпоинт, а healthcheck Docker:

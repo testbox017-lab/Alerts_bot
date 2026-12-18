@@ -1,0 +1,256 @@
+"""API для Android-приложения и привязка телефонов (/app): без сети, на aiohttp TestClient."""
+
+import asyncio
+from datetime import datetime
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from bot import api, applink, main
+from bot.config import TZ
+from bot.db import DB
+
+CH = "Чернігівська область"
+KY = "Київська область"
+ALERTS = {
+    "a": {"location_title": CH, "location_oblast": CH, "location_type": "oblast",
+          "alert_type": "air_raid", "started_at": "2026-12-18T05:00:00Z"},
+    "b": {"location_title": KY, "location_oblast": KY, "location_type": "oblast",
+          "alert_type": "air_raid"},
+}
+NOW = datetime(2026, 12, 18, 10, 0, tzinfo=TZ)
+
+
+def make_db():
+    db = DB(":memory:")
+    db.ensure(-1, "Сім'я")
+    db.update(-1, oblast=CH, power="chernihiv", queue="chernihiv:1.1")
+    db.sched_put("chernihiv", "1.1", "2026-12-18", [["09:00", "12:00"], ["18:00", "21:00"]])
+    db.sched_put("chernihiv", "1.1", "2026-12-19", [["00:00", "03:00"]])
+    db.commit()
+    db.ensure(-2, "Інший чат")
+    db.update(-2, oblast=KY)
+    return db
+
+
+def make_deps(db, fail_alerts=False):
+    async def cur():
+        if fail_alerts:
+            raise RuntimeError("down")
+        return ALERTS
+
+    async def png(*_):
+        return b"\x89PNG fake"
+
+    return api.Deps(db=db, current_alerts=cur, source_name=lambda lang: "alerts.in.ua",
+                    schedule_text=lambda sub: "графік", stats_text=lambda sub, d: f"stats {d}",
+                    describe=lambda sub: "налаштування", map_png=png, map24_png=png,
+                    power_name=lambda s: "Чернігівобленерго",
+                    power_oblast=lambda s, lang: CH, version="abc123", now=lambda: NOW)
+
+
+def add_device(db, chat_id=-1, name="Телефон"):
+    token = applink.new_token()
+    db.app_add(chat_id, name, applink.token_hash(token), 1.0)
+    return token
+
+
+def call(deps, path, token=None, times=1):
+    async def go():
+        client = TestClient(TestServer(api.make_app(deps)))
+        await client.start_server()
+        try:
+            headers = {"Authorization": f"Bearer {token}"} if token else {}
+            for _ in range(times):
+                r = await client.get(path, headers=headers)
+                body = await (r.json() if r.content_type == "application/json" else r.read())
+            return r.status, r.content_type, body
+        finally:
+            await client.close()
+    return asyncio.run(go())
+
+
+# ---------- applink ----------
+
+def test_token_and_hash():
+    t = applink.new_token()
+    assert len(t) >= 43 and t != applink.new_token()
+    assert applink.token_hash(t) == applink.token_hash(t) and len(applink.token_hash(t)) == 64
+
+
+def test_clean_name():
+    assert applink.clean_name("  Мій   телефон ") == "Мій телефон"
+    assert applink.clean_name("Pixel-9.Pro") == "Pixel-9.Pro"
+    assert applink.clean_name("") is None
+    assert applink.clean_name("x" * 33) is None
+    assert applink.clean_name("<script>") is None
+
+
+def test_link_uri_and_qr():
+    assert applink.link_uri("TOK") == "alertsvitlo://link?t=TOK"
+    uri = applink.link_uri("TOK", "http://ovh.tailnet.ts.net:8081")
+    assert uri.startswith("alertsvitlo://link?t=TOK&u=http%3A%2F%2Fovh")
+    assert applink.qr_png(uri).startswith(b"\x89PNG")
+
+
+def test_kind_of():
+    assert applink.kind_of("✅ Відбій: Чернігівська область") == "clear"
+    assert applink.kind_of("🔌 Через 30 хв (18:00) вимкнуть світло") == "power"
+    assert applink.kind_of("💡 Через 15 хв мають дати світло") == "power"
+    assert applink.kind_of("📋 Графік черги 1.1 оновлено") == "schedule"
+    assert applink.kind_of("☀️ Доброго ранку!") == "report"
+    assert applink.kind_of("🚨 Повітряна тривога: 🔴 Чернігівська область") == "alert"
+    assert applink.kind_of("щось без значка") == "alert"   # без пометки — тревога
+
+
+# ---------- база ----------
+
+def test_db_devices_replace_revoke_delete():
+    db = make_db()
+    add_device(db, name="Телефон")
+    t2 = add_device(db, name="Телефон")          # тот же телефон, новый QR — старый код не действует
+    devs = db.app_devices(-1)
+    assert len(devs) == 1 and db.app_by_hash(applink.token_hash(t2))["chat_id"] == -1
+    assert db.app_chats() == {-1}
+    assert db.app_revoke(-1, "Телефон") and not db.app_revoke(-1, "Телефон")
+    add_device(db)
+    db.app_msg_put(-1, 1.0, "alert", "x", 10)
+    db.delete(-1)                                  # бота выгнали из чата — телефоны тоже отключены
+    assert db.app_devices(-1) == [] and db.app_msgs(-1) == []
+
+
+def test_db_moves_devices_with_supergroup():
+    db = make_db()
+    add_device(db)
+    db.move_chat(-1, -100)
+    assert db.app_devices(-100) and not db.app_devices(-1)
+
+
+def test_db_msgs_keep_last():
+    db = make_db()
+    for i in range(7):
+        db.app_msg_put(-1, float(i), "alert", f"m{i}", 5)
+    items = db.app_msgs(-1)
+    assert [m["text"] for m in items] == ["m6", "m5", "m4", "m3", "m2"]
+    assert [m["text"] for m in db.app_msgs(-1, after=items[1]["id"])] == ["m6"]
+
+
+# ---------- API ----------
+
+def test_health_without_token():
+    assert call(make_deps(make_db()), "/api/v1/health")[0] == 200
+
+
+def test_bad_token_rejected_then_limited():
+    deps = make_deps(make_db())
+    assert call(deps, "/api/v1/me")[0] == 401
+    assert call(deps, "/api/v1/me", token="wrong")[0] == 401
+    status, _, body = call(deps, "/api/v1/me", token="wrong", times=api.FAIL_LIMIT + 1)
+    assert status == 429 and body["error"] == "too_many_attempts"
+
+
+def test_me_and_last_seen():
+    db = make_db()
+    token = add_device(db)
+    status, _, body = call(make_deps(db), "/api/v1/me", token)
+    assert status == 200
+    assert body["device"] == "Телефон" and body["chat"]["id"] == -1 and body["version"] == "abc123"
+    assert body["level"] == "read" and body["lang"] == "uk"
+    assert db.app_devices(-1)[0]["last_seen"] is not None
+
+
+def test_alerts_only_for_this_chat():
+    db = make_db()
+    token = add_device(db)
+    status, _, body = call(make_deps(db), "/api/v1/alerts", token)
+    assert status == 200
+    assert [a["oblast"] for a in body["items"]] == [CH]   # Київщина — не этого чата
+    assert body["items"][0]["level"] == "whole" and body["source"] == "alerts.in.ua"
+    other = add_device(db, chat_id=-2)
+    assert [a["oblast"] for a in call(make_deps(db), "/api/v1/alerts", other)[2]["items"]] == [KY]
+
+
+def test_alerts_source_down_is_not_500():
+    db = make_db()
+    token = add_device(db)
+    status, _, body = call(make_deps(db, fail_alerts=True), "/api/v1/alerts", token)
+    assert status == 200 and body["items"] == [] and body["error"]
+
+
+def test_power_days():
+    db = make_db()
+    token = add_device(db)
+    body = call(make_deps(db), "/api/v1/power?day=today", token)[2]
+    (q,) = body["queues"]
+    assert q["src"] == "chernihiv" and q["queue"] == "1.1" and q["oblast"] == CH
+    assert q["days"] == {"2026-12-18": [["09:00", "12:00"], ["18:00", "21:00"]]}
+    body = call(make_deps(db), "/api/v1/power", token)[2]
+    assert set(body["queues"][0]["days"]) == {"2026-12-18", "2026-12-19"} and body["text"] == "графік"
+
+
+def test_summary_power_now():
+    db = make_db()
+    token = add_device(db)
+    body = call(make_deps(db), "/api/v1/summary", token)[2]
+    (p,) = body["power"]
+    assert p["off_now"] and p["on_at"].startswith("2026-12-18T12:00")       # 10:00 — без света до 12
+    assert p["next_off"].startswith("2026-12-18T18:00") and p["next_on"].startswith("2026-12-18T21:00")
+    assert [a["oblast"] for a in body["alerts"]["items"]] == [CH]
+
+
+def test_power_now_glues_midnight():
+    q = {"src": "x", "queue": "1", "oblast": None,
+         "days": {"2026-12-18": [["23:00", "24:00"]], "2026-12-19": [["00:00", "02:00"]]}}
+    (p,) = api.power_now([q], NOW)
+    assert not p["off_now"] and p["next_on"].startswith("2026-12-19T02:00")
+
+
+def test_settings_stats_messages_maps():
+    db = make_db()
+    token = add_device(db)
+    deps = make_deps(db)
+    s = call(deps, "/api/v1/settings", token)[2]
+    assert s["oblasts"] == [CH] and s["power"] == {"chernihiv": ["1.1"]} and s["text"] == "налаштування"
+    assert call(deps, "/api/v1/stats?days=7", token)[2] == {"days": 7, "text": "stats 7"}
+    db.app_msg_put(-1, 1.0, "alert", "🚨 тривога", 300)
+    assert call(deps, "/api/v1/messages", token)[2]["items"][0]["text"] == "🚨 тривога"
+    assert call(deps, "/api/v1/messages?after=x", token)[0] == 400
+    status, ctype, data = call(deps, "/api/v1/map.png", token)
+    assert status == 200 and ctype == "image/png" and data.startswith(b"\x89PNG")
+    assert call(deps, "/api/v1/map24.png?type=air_raid", token)[0] == 200
+
+
+def test_revoked_token_stops_working():
+    db = make_db()
+    token = add_device(db)
+    db.app_revoke(-1, "Телефон")
+    assert call(make_deps(db), "/api/v1/me", token)[0] == 401
+
+
+# ---------- бот: лента сообщений для приложения ----------
+
+class FakeBot:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, chat_id, text, **kw):
+        self.sent.append((chat_id, text))
+
+
+def test_send_copies_to_app_feed_only_for_linked_chats(monkeypatch):
+    db = make_db()
+    monkeypatch.setattr(main, "bot", FakeBot(), raising=False)
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "app_chats", {-1})
+    asyncio.run(main.send(-1, "✅ Відбій: Чернігівська область"))
+    asyncio.run(main.send(-2, "✅ Відбій: Київська область"))
+    (m,) = db.app_msgs(-1)
+    assert m["kind"] == "clear" and m["text"].startswith("✅")
+    assert db.app_msgs(-2) == []
+
+
+def test_app_list_text(monkeypatch):
+    db = make_db()
+    monkeypatch.setattr(main, "db", db, raising=False)
+    assert "/app add" in main.app_list_text(-1, None)
+    add_device(db, name="Pixel")
+    assert "Pixel" in main.app_list_text(-1, None) and "ще не підключався" in main.app_list_text(-1, None)

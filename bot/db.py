@@ -56,6 +56,24 @@ CREATE TABLE IF NOT EXISTS power_log (
     PRIMARY KEY (power, queue, day)
 );
 CREATE INDEX IF NOT EXISTS alert_log_open ON alert_log(key, end_ts);
+CREATE TABLE IF NOT EXISTS app_devices (
+    id         INTEGER PRIMARY KEY,
+    chat_id    INTEGER NOT NULL,
+    name       TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    level      TEXT NOT NULL DEFAULT 'read',
+    fcm        TEXT,
+    created    REAL NOT NULL,
+    last_seen  REAL
+);
+CREATE TABLE IF NOT EXISTS app_msgs (
+    id      INTEGER PRIMARY KEY,
+    chat_id INTEGER NOT NULL,
+    ts      REAL NOT NULL,
+    kind    TEXT,
+    text    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS app_msgs_chat ON app_msgs(chat_id, id);
 """
 # столбцы, добавленные после первого запуска: (имя, определение)
 SUB_COLUMNS_ADDED = [("summary", "TEXT"), ("quiet", "TEXT"), ("lang", "TEXT"), ("remind_on", "INTEGER"),
@@ -173,13 +191,13 @@ class DB:
         self.c.commit()
 
     def delete(self, chat_id: int):
-        for t in ("subs", "overrides", "sent"):
+        for t in ("subs", "overrides", "sent", "app_devices", "app_msgs"):
             self.c.execute(f"DELETE FROM {t} WHERE chat_id=?", (chat_id,))
         self.c.commit()
 
     def move_chat(self, old_id: int, new_id: int):
         """Группа стала супергруппой и получила новый chat_id — переносим всё на него."""
-        for t in ("subs", "overrides", "sent"):
+        for t in ("subs", "overrides", "sent", "app_devices", "app_msgs"):
             self.c.execute(f"UPDATE OR REPLACE {t} SET chat_id=? WHERE chat_id=?", (new_id, old_id))
         self.c.commit()
 
@@ -360,6 +378,51 @@ class DB:
     def alert_log_cleanup(self, before: float):
         self.c.execute("DELETE FROM alert_log WHERE end_ts IS NOT NULL AND end_ts<?", (before,))
         self.c.commit()
+
+    # ----- Android-приложение: устройства и лента сообщений -----
+    def app_add(self, chat_id: int, name: str, token_hash: str, ts: float):
+        """Новое устройство чата; устройство с тем же именем заменяется (новый QR)."""
+        self.c.execute("DELETE FROM app_devices WHERE chat_id=? AND name=?", (chat_id, name))
+        self.c.execute("INSERT INTO app_devices(chat_id,name,token_hash,created) VALUES(?,?,?,?)",
+                       (chat_id, name, token_hash, ts))
+        self.c.commit()
+
+    def app_devices(self, chat_id: int) -> list[dict]:
+        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen")
+        return [dict(zip(cols, r)) for r in self.c.execute(
+            f"SELECT {','.join(cols)} FROM app_devices WHERE chat_id=? ORDER BY created", (chat_id,))]
+
+    def app_by_hash(self, token_hash: str) -> dict | None:
+        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen")
+        r = self.c.execute(f"SELECT {','.join(cols)} FROM app_devices WHERE token_hash=?",
+                           (token_hash,)).fetchone()
+        return dict(zip(cols, r)) if r else None
+
+    def app_seen(self, device_id: int, ts: float):
+        self.c.execute("UPDATE app_devices SET last_seen=? WHERE id=?", (ts, device_id))
+        self.c.commit()
+
+    def app_revoke(self, chat_id: int, name: str) -> bool:
+        cur = self.c.execute("DELETE FROM app_devices WHERE chat_id=? AND name=?", (chat_id, name))
+        self.c.commit()
+        return cur.rowcount > 0
+
+    def app_chats(self) -> set[int]:
+        return {c for (c,) in self.c.execute("SELECT DISTINCT chat_id FROM app_devices")}
+
+    def app_msg_put(self, chat_id: int, ts: float, kind: str, text: str, keep: int):
+        self.c.execute("INSERT INTO app_msgs(chat_id,ts,kind,text) VALUES(?,?,?,?)",
+                       (chat_id, ts, kind, text))
+        self.c.execute("DELETE FROM app_msgs WHERE chat_id=? AND id NOT IN "
+                       "(SELECT id FROM app_msgs WHERE chat_id=? ORDER BY id DESC LIMIT ?)",
+                       (chat_id, chat_id, keep))
+        self.c.commit()
+
+    def app_msgs(self, chat_id: int, after: int = 0, limit: int = 100) -> list[dict]:
+        """Сообщения чата новее after, от новых к старым."""
+        return [{"id": i, "ts": ts, "kind": k, "text": t} for i, ts, k, t in self.c.execute(
+            "SELECT id,ts,kind,text FROM app_msgs WHERE chat_id=? AND id>? ORDER BY id DESC LIMIT ?",
+            (chat_id, after, limit))]
 
     def commit(self):
         self.c.commit()
