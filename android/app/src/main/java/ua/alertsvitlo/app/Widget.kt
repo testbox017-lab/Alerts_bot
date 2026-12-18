@@ -83,7 +83,8 @@ object Widget {
         AppWidgetManager.getInstance(context).updateAppWidget(ids, views)
     }
 
-    /** «🟢 Тривог немає» или «🔴 Чернігівська · 🟡 Сумська (2)». */
+    /** «🟢 Тривог немає» или «🔴 Чернігівська» / «🟡 Сумська: Шосткинський р-н, Конотопська громада»
+     *  (у части области — сами места, как в «Тривоги зараз»; каждая область с новой строки). */
     private fun alertsLine(context: Context, d: JSONObject): String {
         val items = d.optJSONObject("alerts")?.optJSONArray("items") ?: return ""
         if (items.length() == 0) return context.getString(R.string.widget_no_alerts)
@@ -92,8 +93,10 @@ object Widget {
             val a = items.getJSONObject(i)
             by.getOrPut(a.optString("oblast_name")) { mutableListOf() }.add(a)
         }
-        return by.entries.joinToString(" · ") { (name, list) ->
-            if (list.any { it.optString("level") == "whole" }) "🔴 $name" else "🟡 $name (${list.size})"
+        return by.entries.joinToString("\n") { (name, list) ->
+            if (list.any { it.optString("level") == "whole" }) "🔴 $name"
+            else "🟡 $name: " + list.map { a -> a.optString("place").ifBlank { a.optString("title") } }
+                .distinct().joinToString(", ")
         }
     }
 
