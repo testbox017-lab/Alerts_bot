@@ -137,7 +137,9 @@ row Docker marks the container `unhealthy` with the reason (see `docker inspect`
 
 An Android companion app (a "second screen" of a Telegram chat). The bot has
 a read-only HTTP API (`bot/api.py`) and phone linking with `/app add <name>` (QR code with a device
-token, deleted after 5 min; only its sha256 is stored), `/app list`, `/app revoke <name>`. Group chats:
+token, deleted after 5 min; only its sha256 is stored), `/app list`, `/app revoke <name>`, `/app full <name>` (the phone may change chat settings: oblasts,
+power queues, reminders, summary, quiet hours, muted types; each change confirmed with biometrics/PIN, the result
+is posted to the chat) and `/app read <name>` (view only, default). Group chats:
 admins only. Requests carry `Authorization: Bearer <token>`; endpoints: `/api/v1/me`, `/summary`,
 `/alerts`, `/power`, `/stats`, `/settings`, `/messages`, `/map.png`, `/map24.png`, `/health` (no token).
 The port is never exposed to the internet: compose binds it to `127.0.0.1:8081:8081` and Tailscale forwards

@@ -1,4 +1,4 @@
-"""HTTP API для Android-приложения (только чтение).
+"""HTTP API для Android-приложения.
 
 Работает в том же процессе, что и бот (aiohttp), и включается только переменной
 API_PORT. Наружу порт не открывается: контейнер слушает его на 127.0.0.1 сервера,
@@ -6,7 +6,9 @@ API_PORT. Наружу порт не открывается: контейнер 
 
 Каждый запрос — с заголовком «Authorization: Bearer <токен устройства>». Токен
 выдаёт бот командой /app add <имя> (QR-код), в базе лежит только его sha256.
-Устройство видит данные одного чата — того, где его добавили.
+Устройство видит данные одного чата — того, где его добавили. Менять настройки чата
+(POST /api/v1/settings) может только телефон с уровнем full (/app full <имя>);
+итог изменения бот присылает в чат.
 
 Все данные берутся из того же, что видит бот: последний снимок тревог alerts_loop,
 кэш графиков в базе, журнал тревог. Новых запросов к источникам API не делает.
@@ -45,6 +47,9 @@ class Deps:
     map24_png: Callable[[Sub, str | None], Awaitable[bytes]]
     power_name: Callable[[str], str]
     power_oblast: Callable[[str, str | None], str]
+    options: Callable[[str | None], dict] = lambda lang: {}
+    queues: Callable[[str], Awaitable[list[str]]] | None = None
+    change: Callable[[Sub, dict, str], Awaitable[Sub]] | None = None
     version: str = "dev"
     now: Callable[[], datetime] = lambda: datetime.now(TZ)
 
@@ -239,6 +244,34 @@ async def h_messages(request: web.Request):
     return web.json_response({"items": deps.db.app_msgs(request["sub"].chat_id, after, limit)})
 
 
+async def h_options(request: web.Request):
+    return web.json_response(request.app[DEPS].options(request["sub"].lang))
+
+
+async def h_queues(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    src = request.query.get("src", "")
+    if deps.queues is None or src not in {p["src"] for p in deps.options(None).get("power", [])}:
+        return _err(400, "bad_src")
+    return web.json_response({"src": src, "queues": await deps.queues(src)})
+
+
+async def h_settings_post(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    dev, sub = request["device"], request["sub"]
+    if dev["level"] != "full" or deps.change is None:
+        return _err(403, "read_only")
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err(400, "bad_json")
+    try:
+        new = await deps.change(sub, body, dev["name"])
+    except ValueError as e:
+        return _err(400, str(e))
+    return web.json_response(settings_data(deps, new))
+
+
 async def _png(make: Awaitable[bytes]) -> web.Response:
     try:
         data = await make
@@ -268,6 +301,9 @@ def make_app(deps: Deps) -> web.Application:
     app.router.add_get("/api/v1/power", h_power)
     app.router.add_get("/api/v1/stats", h_stats)
     app.router.add_get("/api/v1/settings", h_settings)
+    app.router.add_post("/api/v1/settings", h_settings_post)
+    app.router.add_get("/api/v1/options", h_options)
+    app.router.add_get("/api/v1/queues", h_queues)
     app.router.add_get("/api/v1/messages", h_messages)
     app.router.add_get("/api/v1/map.png", h_map)
     app.router.add_get("/api/v1/map24.png", h_map24)

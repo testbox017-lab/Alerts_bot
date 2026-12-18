@@ -5,6 +5,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- установка обновлений APK из GitHub Releases -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- подтверждение изменений настроек отпечатком / PIN -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
     <!-- usesCleartextTraffic: API бота доступен только внутри Tailscale (трафик шифрует сам
          Tailscale), адрес вида http://100.x.y.z:8081 — без HTTPS. -->

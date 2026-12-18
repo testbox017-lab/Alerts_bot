@@ -36,7 +36,6 @@
     <string name="device">📱 %1$s · чат «%2$s»</string>
     <string name="versions">Версия приложения %1$s · бот %2$s</string>
     <string name="settings_title">⚙️ Настройки чата</string>
-    <string name="settings_hint">Менять настройки из приложения можно будет в следующем обновлении. Пока — кнопкой ⚙️ в боте.</string>
     <string name="check_updates">🔄 Проверить обновления</string>
     <string name="update_none">Установлена последняя версия.</string>
     <string name="update_building">Новая версия ещё собирается, проверьте через 3–5 минут.</string>
@@ -53,4 +52,28 @@
     <string name="err_network">Нет связи с ботом. Включён ли Tailscale? (%1$s)</string>
     <string name="err_token">Телефон отключён от бота. Подключите его снова: /app add в чате.</string>
     <string name="err_server">Бот ответил ошибкой %1$d.</string>
+    <string name="edit_settings">✏️ Изменить настройки</string>
+    <string name="edit_readonly">Менять настройки с этого телефона не разрешено. Чтобы разрешить, отправьте в чате с ботом: /app full %1$s</string>
+    <string name="bio_toggle">Подтверждать изменения отпечатком или PIN</string>
+    <string name="sec_oblasts">📍 Области тревог (до %1$d)</string>
+    <string name="sec_power">💡 Графики света (до %1$d областей, в каждой до %2$d очередей)</string>
+    <string name="sec_remind">🔌 Предупреждать перед отключением</string>
+    <string name="sec_remind_up">💡 Предупреждать перед включением</string>
+    <string name="sec_summary">☀️ Утренняя сводка</string>
+    <string name="sec_quiet">🌙 Тихие часы</string>
+    <string name="sec_types">🏷 Типы тревог, о которых сообщать</string>
+    <string name="raion_hint">Районы и громады выбираются в боте: ⚙️ → 📍 Области и районы.</string>
+    <string name="off">выкл.</string>
+    <string name="minutes">%1$d мин</string>
+    <string name="add_power">➕ Добавить область</string>
+    <string name="remove">✖ Убрать</string>
+    <string name="pick_queue_for">Выберите хотя бы одну очередь: %1$s</string>
+    <string name="no_changes">Ничего не изменено.</string>
+    <string name="save">💾 Сохранить</string>
+    <string name="confirm_title">Изменить настройки чата?</string>
+    <string name="confirm_text">Изменится: %1$s. Итог придёт в чат.</string>
+    <string name="bio_title">Подтвердите изменение настроек</string>
+    <string name="saved">✅ Сохранено. Итог отправлен в чат.</string>
+    <string name="bio_failed">Изменение не подтверждено.</string>
+    <string name="err_rejected">Бот не принял изменение (%1$s).</string>
 </resources>

@@ -14,9 +14,15 @@ class Prefs(context: Context) {
         get() = sp.getString("token", "") ?: ""
         set(v) = sp.edit().putString("token", v).apply()
 
+    /** Подтверждать изменения настроек отпечатком / PIN (по умолчанию да). */
+    var confirmBio: Boolean
+        get() = sp.getBoolean("bio", true)
+        set(v) = sp.edit().putBoolean("bio", v).apply()
+
     val linked: Boolean get() = url.isNotBlank() && token.isNotBlank()
 
-    fun clear() = sp.edit().clear().apply()
+    /** Отключить телефон: адрес и токен забываем, настройку подтверждения оставляем. */
+    fun clear() = sp.edit().remove("url").remove("token").apply()
 }
 
 /** Ссылка из QR-кода бота: alertsvitlo://link?t=<токен>&u=<адрес API>. */

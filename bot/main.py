@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -2162,7 +2163,8 @@ def app_list_text(chat_id: int, lang: str | None) -> str:
     for d in devs:
         seen = (T(lang, "app_seen", x=f"{datetime.fromtimestamp(d['last_seen'], TZ):%d.%m %H:%M}")
                 if d["last_seen"] else T(lang, "app_never"))
-        lines.append(T(lang, "app_list_item", name=d["name"], seen=seen))
+        mark = T(lang, "app_full_mark") if d["level"] == "full" else ""
+        lines.append(T(lang, "app_list_item", name=d["name"], mark=mark, seen=seen))
     return "\n".join(lines)
 
 
@@ -2196,6 +2198,11 @@ async def cmd_app(m: Message, command: CommandObject):
         return
     if verb == "list":
         return await reply(m, app_list_text(m.chat.id, lang))
+    if verb in ("full", "read"):
+        name = applink.clean_name(rest)
+        if name and db.app_level(m.chat.id, name, verb):
+            return await reply(m, T(lang, "app_" + verb, name=name))
+        return await reply(m, T(lang, "app_not_found", name=rest.strip()))
     if verb == "revoke":
         name = applink.clean_name(rest)
         if name and db.app_revoke(m.chat.id, name):
@@ -2206,6 +2213,78 @@ async def cmd_app(m: Message, command: CommandObject):
     await reply(m, T(lang, "app_usage"))
 
 
+def app_options(lang: str | None) -> dict:
+    """Варианты для экрана настроек в приложении — те же, что у кнопок бота."""
+    return {
+        "oblasts": [{"id": o, "name": i18n.oblast(o, lang)} for o in OBLASTS],
+        "power": [{"src": s, "name": power_name(s), "oblast": power_oblast(s, lang)} for s in POWER_SOURCES],
+        "remind": [n for row in REMIND_CHOICES for n in row],
+        "summary": SUMMARY_CHOICES,
+        "quiet": QUIET_CHOICES,
+        "types": [{"id": t, "name": type_name(t, lang)} for t in alerts.ALERT_TYPES],
+        "max": {"oblasts": MAX_OBLASTS, "power": MAX_POWER, "queues": MAX_QUEUES},
+    }
+
+
+_QUEUE_RE = re.compile(r"^[\w.\-]{1,12}$")
+
+
+def settings_fields(sub: Sub, body: dict) -> dict:
+    """Изменения из приложения (POST /api/v1/settings) -> поля DB.update.
+    Те же ограничения, что у кнопок бота. ValueError("bad_<поле>") — неверное значение."""
+    if not isinstance(body, dict):
+        raise ValueError("bad_json")
+    out: dict = {}
+    for key, val in body.items():
+        if key == "oblasts":
+            if (not isinstance(val, list) or len(val) > MAX_OBLASTS or len(set(val)) != len(val)
+                    or any(o not in OBLASTS for o in val)):
+                raise ValueError("bad_oblasts")
+            out["oblast"] = ",".join(val) or None
+            out["raion"] = places.keep_oblasts(sub.raion, val) if val else None
+        elif key == "power":
+            if not isinstance(val, dict) or len(val) > MAX_POWER:
+                raise ValueError("bad_power")
+            pq: dict[str, list[str]] = {}
+            for src, qs in val.items():
+                if (src not in POWER_SOURCES or not isinstance(qs, list) or not 1 <= len(qs) <= MAX_QUEUES
+                        or not all(isinstance(q, str) and _QUEUE_RE.match(q) for q in qs)):
+                    raise ValueError("bad_power")
+                pq[src] = sorted(set(qs), key=power.queue_sort_key)
+            out.update(power_fields(pq))
+        elif key in ("remind", "remind_up"):
+            if type(val) is not int or not 0 <= val <= 180:
+                raise ValueError("bad_" + key)
+            out[key] = val
+        elif key in ("summary", "quiet"):
+            if val is None:
+                out[key] = None
+                continue
+            try:
+                out[key] = (digest.parse_hhmm if key == "summary" else digest.parse_quiet)(str(val))
+            except ValueError:
+                raise ValueError("bad_" + key) from None
+        elif key == "mute":
+            if not isinstance(val, list) or any(t not in alerts.ALERT_TYPES for t in val):
+                raise ValueError("bad_mute")
+            out["mute"] = ",".join(t for t in alerts.ALERT_TYPES if t in val) or None
+        else:
+            raise ValueError("bad_field")
+    return out
+
+
+async def app_change(sub: Sub, body: dict, device: str) -> Sub:
+    """Изменение настроек из приложения: как кнопками бота, итог — сообщением в чат."""
+    fields = settings_fields(sub, body)
+    if not fields:
+        return sub
+    db.update(sub.chat_id, **fields)
+    new = db.get(sub.chat_id)
+    log.info("настройки чата %s изменены из приложения (%s): %s", sub.chat_id, device, ", ".join(body))
+    await send(sub.chat_id, T(new.lang, "app_changed", name=device) + "\n\n" + describe(new))
+    return new
+
+
 def api_deps() -> api.Deps:
     return api.Deps(
         db=db, current_alerts=current_alerts,
@@ -2213,6 +2292,7 @@ def api_deps() -> api.Deps:
         schedule_text=schedule_text, stats_text=stats_text, describe=describe,
         map_png=map_png, map24_png=map24_png,
         power_name=power_name, power_oblast=power_oblast,
+        options=app_options, queues=source_queues, change=app_change,
         version=config.BOT_VERSION,
     )
 

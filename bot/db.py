@@ -422,6 +422,12 @@ class DB:
         self.c.commit()
         return cur.rowcount > 0
 
+    def app_level(self, chat_id: int, name: str, level: str) -> bool:
+        """Уровень доступа телефона: read — только смотреть, full — ещё и менять настройки."""
+        cur = self.c.execute("UPDATE app_devices SET level=? WHERE chat_id=? AND name=?", (level, chat_id, name))
+        self.c.commit()
+        return cur.rowcount > 0
+
     def app_chats(self) -> set[int]:
         return {c for (c,) in self.c.execute("SELECT DISTINCT chat_id FROM app_devices")}
 
