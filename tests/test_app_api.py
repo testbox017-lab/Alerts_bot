@@ -641,3 +641,18 @@ def test_funnel_rate_limit(monkeypatch):
     assert req(deps, "/api/v1/health", headers=funnel_hdr(), times=5)[0] == 200
     assert req(deps, "/api/v1/health", headers=funnel_hdr(), times=6) == (429, {"error": "too_many_requests"})
     assert req(deps, "/api/v1/health", times=10)[0] == 200    # tailnet без ограничения частоты
+
+
+def test_link_deletes_qr_message_at_once():
+    db = make_db()
+    qr = add_device(db)
+    db.app_qr_msg(-1, "Телефон", 555)
+    deps = make_deps(db)
+    gone = []
+    deps.linked = lambda chat_id, msg: gone.append((chat_id, msg))
+    status, body = req(deps, "/api/v1/link", qr, method="POST")
+    assert status == 200 and gone == [(-1, 555)]
+    # повторный обмен (уже подключён) — удалять нечего
+    req(deps, "/api/v1/link", body["token"], method="POST")
+    assert gone == [(-1, 555)]
+    assert db.app_by_hash(applink.token_hash(body["token"]))["qr_msg"] is None
