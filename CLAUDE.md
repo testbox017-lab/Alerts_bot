@@ -51,7 +51,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 237 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 238 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
@@ -134,7 +134,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - Android-приложение, этапы 7–8 (2026-12-18): каналы по видам (выше); кнопка 🚪 в шапке: «Закрити» (`finishAndRemoveTask`, push приходят) или «Вийти з акаунта» (снять FCM-токен на сервере, стереть токен, `cancelAll` уведомлений; push после выхода не показывается — `Push.show` проверяет `prefs.linked`).
 - Android-приложение, этап 9 (2026-12-18): `/app test` — пробный push только на телефоны чата (`app_feed` kind alert; без токенов — `app_test_none`). Виджет `Widget.kt` (RemoteViews, без Glance): тревоги по областям и свет по всем очередям из `/summary`; обновление — `updatePeriodMillis` 30 мин, `onResume`, после push (`Widget.afterPush`: alert/clear сразу, остальное ≤1/5 мин), по нажатию на строку «🔄 оновлено HH:mm» (broadcast `Widget.ACTION_REFRESH` → `AlertsWidget.onReceive`).
 
-- Android-приложение Funnel (2026-12-19): вторая сборка (product flavor `funnel`, пакет `ua.alertsvitlo.app.funnel`, имя «· Funnel», зелёная иконка, только HTTPS) — без Tailscale на телефоне, через публичный адрес `tailscale funnel --https=443 --set-path=/api/v1`. QR несёт оба адреса (`u` tailnet, `f` Funnel, `API_FUNNEL_URL`). Бот: запросы с `Tailscale-Funnel-Request: ?1` — без `API_FUNNEL_URL` 403, лимиты по `X-Forwarded-For` (`PUBLIC_RATE`=120/мин, `FAIL_LIMIT`), токен из QR одноразовый: `POST /api/v1/link` меняет его на постоянный (`app_devices.linked`), через Funnel — только обмен и только `LINK_TTL` (10 мин). Выпуски `funnel-vX.Y.Z` с `--latest=false` (по «Latest» обновляется основное) + постоянный prerelease `funnel-latest` (`funnel-version.txt` для проверки обновлений, `alerts-svitlo-funnel.apk`). Firebase для Funnel — пакет `.funnel` в `GOOGLE_SERVICES_JSON` (`.github/scripts/fcm-args.sh`), без него Funnel без push.
+- Android-приложение Funnel (2026-12-19): вторая сборка (product flavor `funnel`, пакет `ua.alertsvitlo.app.funnel`, имя «· Funnel», зелёная иконка, только HTTPS) — без Tailscale на телефоне, через публичный адрес `tailscale funnel --https=443 --set-path=/api/v1`. QR несёт оба адреса (`u` tailnet, `f` Funnel, `API_FUNNEL_URL`). Бот: запросы с `Tailscale-Funnel-Request: ?1` — без `API_FUNNEL_URL` 403, лимиты по `X-Forwarded-For` (`PUBLIC_RATE`=120/мин, `FAIL_LIMIT`), токен из QR одноразовый: `POST /api/v1/link` меняет его на постоянный (`app_devices.linked`), через Funnel — только обмен и только `LINK_TTL` (10 мин); после обмена сообщение с QR удаляется сразу (`app_devices.qr_msg`, `main.app_linked`), 5 мин — запасной срок. Выпуски `funnel-vX.Y.Z` с `--latest=false` (по «Latest» обновляется основное) + постоянный prerelease `funnel-latest` (`funnel-version.txt` для проверки обновлений, `alerts-svitlo-funnel.apk`). Firebase для Funnel — пакет `.funnel` в `GOOGLE_SERVICES_JSON` (`.github/scripts/fcm-args.sh`), без него Funnel без push.
 
 ## Принятые решения и почему
 

@@ -2187,6 +2187,12 @@ def schedule_delete(chat_id: int, message_id: int, due: float):
     t.add_done_callback(_bg_tasks.discard)
 
 
+def app_linked(chat_id: int, message_id: int):
+    """Телефон обменял токен из QR (POST /api/v1/link): сообщение с QR удаляем сразу,
+    не дожидаясь 5 минут. Запись в очереди удалений снимет delete_later."""
+    schedule_delete(chat_id, message_id, time.time())
+
+
 def resume_deletes():
     for chat_id, message_id, due in db.del_queue():
         schedule_delete(chat_id, message_id, due)
@@ -2231,6 +2237,7 @@ async def cmd_app(m: Message, command: CommandObject):
                                    caption=T(lang, "app_qr", name=name, min=applink.QR_TTL // 60))
         due = time.time() + applink.QR_TTL
         db.del_add(m.chat.id, msg.message_id, due)
+        db.app_qr_msg(m.chat.id, name, msg.message_id)
         schedule_delete(m.chat.id, msg.message_id, due)
         return
     if verb == "list":
@@ -2340,7 +2347,7 @@ def api_deps() -> api.Deps:
         map_png=map_png, map24_png=map24_png,
         power_name=power_name, power_oblast=power_oblast,
         options=app_options, queues=source_queues, change=app_change, push_on=fcm is not None,
-        version=config.BOT_VERSION, funnel=bool(config.API_FUNNEL_URL),
+        version=config.BOT_VERSION, funnel=bool(config.API_FUNNEL_URL), linked=app_linked,
     )
 
 

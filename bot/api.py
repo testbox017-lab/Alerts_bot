@@ -63,6 +63,7 @@ class Deps:
     push_on: bool = False            # на сервере задан ключ Firebase
     version: str = "dev"
     funnel: bool = False             # задан API_FUNNEL_URL: запросы через Funnel разрешены
+    linked: Callable[[int, int], None] | None = None   # телефон подключился: удалить QR (чат, сообщение)
     now: Callable[[], datetime] = lambda: datetime.now(TZ)
 
 
@@ -315,8 +316,11 @@ async def h_link(request: web.Request):
     dev = request["device"]
     if dev["linked"]:
         return web.json_response({"token": request["token"]})
+    deps: Deps = request.app[DEPS]
     token = applink.new_token()
-    request.app[DEPS].db.app_relink(dev["id"], applink.token_hash(token))
+    deps.db.app_relink(dev["id"], applink.token_hash(token))
+    if dev.get("qr_msg") and deps.linked:
+        deps.linked(dev["chat_id"], dev["qr_msg"])   # QR больше не нужен — убрать из чата сразу
     return web.json_response({"token": token})
 
 

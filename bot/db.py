@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS app_devices (
     fcm        TEXT,
     created    REAL NOT NULL,
     last_seen  REAL,
-    linked     INTEGER NOT NULL DEFAULT 1
+    linked     INTEGER NOT NULL DEFAULT 1,
+    qr_msg     INTEGER
 );
 CREATE TABLE IF NOT EXISTS app_msgs (
     id      INTEGER PRIMARY KEY,
@@ -159,9 +160,12 @@ class DB:
                     self.c.execute("UPDATE subs SET summary=?", (config.DEFAULT_SUMMARY,))
                 if name == "remind_up":   # раньше «перед включенням» было то же время, что и перед отключением
                     self.c.execute("UPDATE subs SET remind_up = CASE WHEN remind_on=0 THEN 0 ELSE remind END")
-        if "linked" not in {r[1] for r in self.c.execute("PRAGMA table_info(app_devices)")}:
+        have = {r[1] for r in self.c.execute("PRAGMA table_info(app_devices)")}
+        if "linked" not in have:
             # телефоны, подключённые до одноразовых QR-кодов, считаются подключёнными
             self.c.execute("ALTER TABLE app_devices ADD COLUMN linked INTEGER NOT NULL DEFAULT 1")
+        if "qr_msg" not in have:
+            self.c.execute("ALTER TABLE app_devices ADD COLUMN qr_msg INTEGER")
         self._migrate_queues()
         self.c.commit()
 
@@ -413,14 +417,20 @@ class DB:
             f"SELECT {','.join(cols)} FROM app_devices WHERE chat_id=? ORDER BY created", (chat_id,))]
 
     def app_by_hash(self, token_hash: str) -> dict | None:
-        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen", "linked")
+        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen", "linked", "qr_msg")
         r = self.c.execute(f"SELECT {','.join(cols)} FROM app_devices WHERE token_hash=?",
                            (token_hash,)).fetchone()
         return dict(zip(cols, r)) if r else None
 
     def app_relink(self, device_id: int, token_hash: str):
         """Токен из QR обменян на постоянный: старый (из QR) больше не действует."""
-        self.c.execute("UPDATE app_devices SET token_hash=?, linked=1 WHERE id=?", (token_hash, device_id))
+        self.c.execute("UPDATE app_devices SET token_hash=?, linked=1, qr_msg=NULL WHERE id=?",
+                       (token_hash, device_id))
+        self.c.commit()
+
+    def app_qr_msg(self, chat_id: int, name: str, message_id: int):
+        """Сообщение с QR-кодом устройства: удалить сразу, как телефон подключится."""
+        self.c.execute("UPDATE app_devices SET qr_msg=? WHERE chat_id=? AND name=?", (message_id, chat_id, name))
         self.c.commit()
 
     def app_seen(self, device_id: int, ts: float):
