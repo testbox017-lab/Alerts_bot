@@ -9,8 +9,9 @@
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- usesCleartextTraffic: API бота доступен только внутри Tailscale (трафик шифрует сам
-         Tailscale), адрес вида http://100.x.y.z:8081 — без HTTPS. -->
+    <!-- usesCleartextTraffic: в сборке tailnet API бота доступен только внутри Tailscale (трафик
+         шифрует сам Tailscale), адрес вида http://100.x.y.z:8081 — без HTTPS. В сборке funnel
+         адрес публичный (https://….ts.net), поэтому только HTTPS (build.gradle.kts). -->
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -19,7 +20,7 @@
         android:localeConfig="@xml/locales_config"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="${cleartext}">
 
         <activity
             android:name=".MainActivity"

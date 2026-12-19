@@ -2226,7 +2226,7 @@ async def cmd_app(m: Message, command: CommandObject):
         token = applink.new_token()
         db.app_add(m.chat.id, name, applink.token_hash(token), time.time())
         app_chats.add(m.chat.id)
-        png = applink.qr_png(applink.link_uri(token, config.API_PUBLIC_URL))
+        png = applink.qr_png(applink.link_uri(token, config.API_PUBLIC_URL, config.API_FUNNEL_URL))
         msg = await m.answer_photo(BufferedInputFile(png, "app_link.png"),
                                    caption=T(lang, "app_qr", name=name, min=applink.QR_TTL // 60))
         due = time.time() + applink.QR_TTL
@@ -2340,7 +2340,7 @@ def api_deps() -> api.Deps:
         map_png=map_png, map24_png=map24_png,
         power_name=power_name, power_oblast=power_oblast,
         options=app_options, queues=source_queues, change=app_change, push_on=fcm is not None,
-        version=config.BOT_VERSION,
+        version=config.BOT_VERSION, funnel=bool(config.API_FUNNEL_URL),
     )
 
 

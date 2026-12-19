@@ -14,7 +14,8 @@ from urllib.parse import urlencode
 MAX_DEVICES = 10          # устройств на чат
 QR_TTL = 300              # через сколько секунд удалить сообщение с QR-кодом
 MSG_KEEP = 300            # сколько последних сообщений бота хранить для ленты приложения
-SCHEME = "alertsvitlo"    # схема ссылки в QR: alertsvitlo://link?u=<адрес API>&t=<токен>
+SCHEME = "alertsvitlo"    # схема ссылки в QR: alertsvitlo://link?t=<токен>&u=<адрес в tailnet>&f=<адрес Funnel>
+LINK_TTL = QR_TTL + 300   # за сколько секунд после /app add токен из QR нужно обменять через Funnel
 
 _NAME_RE = re.compile(r"^[\w .\-]{1,32}$")
 
@@ -34,11 +35,15 @@ def clean_name(raw: str | None) -> str | None:
     return name if name and _NAME_RE.match(name) else None
 
 
-def link_uri(token: str, url: str = "") -> str:
-    """Что зашито в QR-код. Адрес API может быть пустым — тогда приложение спросит его."""
+def link_uri(token: str, url: str = "", funnel: str = "") -> str:
+    """Что зашито в QR-код. u — адрес в tailnet (основное приложение), f — публичный адрес
+    Tailscale Funnel (приложение «Funnel»). Пустой адрес не пишем — приложение спросит его.
+    Старое приложение параметр f не знает и просто его не читает."""
     q = {"t": token}
     if url:
         q["u"] = url
+    if funnel:
+        q["f"] = funnel
     return f"{SCHEME}://link?{urlencode(q)}"
 
 

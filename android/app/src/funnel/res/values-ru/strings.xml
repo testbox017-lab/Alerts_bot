@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Тревоги и свет · Funnel</string>
+    <string name="link_text">В чате с ботом @alerts_svitlo_bot (в группе — админ) отправьте /app add Мой телефон и отсканируйте QR-код в течение 10 минут. Tailscale на телефоне не нужен — подключение через интернет (HTTPS).</string>
+    <string name="link_url_hint">Адрес Funnel, напр. https://сервер.tailnet.ts.net</string>
+    <string name="link_need_url">В QR-коде нет адреса Funnel: на боте Funnel ещё не включён. Впишите адрес вручную или пользуйтесь основным приложением.</string>
+    <string name="err_network">Нет связи с ботом. Есть ли интернет? (%1$s)</string>
+    <string name="widget_offline">⚠ Нет связи с ботом</string>
+    <string name="update_allow">Разрешите устанавливать приложения из «Тревоги и свет · Funnel» и нажмите ещё раз.</string>
+</resources>

@@ -51,7 +51,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 228 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 237 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
@@ -69,7 +69,7 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 `BOT_TOKEN`, `ALERTS_TOKEN` (alerts.in.ua), `UKRAINEALARM_TOKEN`, `ALERTS_SOURCE`, `ADMIN_IDS`,
 `ALERTS_POLL_SECONDS`, `UKRAINEALARM_POLL_SECONDS`,
 `POWER_POLL_SECONDS`, `POWER_UNREACHABLE_MIN`, `POWER_STALE_HOURS`, `DEFAULT_REMIND`, `DEFAULT_SUMMARY`, `ALERT_LOG_DAYS`, `POSSIBLE_AS_OFF`,
-`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `API_PORT`, `API_HOST`, `API_PUBLIC_URL`, `FCM_KEY_FILE`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`, `HEALTHCHECK_URL`, `HEALTHCHECK_INTERVAL`. Описание — в `bot/config.py` и `.env.example`.
+`SEND_RATE`, `SEND_CONCURRENCY`, `SEND_ATTEMPTS`, `API_PORT`, `API_HOST`, `API_PUBLIC_URL`, `API_FUNNEL_URL`, `FCM_KEY_FILE`, `DB_PATH`, `BACKUP_HOUR`, `BACKUP_KEEP`, `BACKUP_TELEGRAM`, `HEALTHCHECK_URL`, `HEALTHCHECK_INTERVAL`. Описание — в `bot/config.py` и `.env.example`.
 
 **После изменения `.env` на сервере:** `cd ~/alerts_bot && docker compose up -d --force-recreate` (простой `restart` не перечитывает `.env`).
 
@@ -133,6 +133,8 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
 - Android-приложение, этап 6 (2026-12-18): push FCM. Бот: `main.app_feed` → `push_out` на все `app_devices.fcm` чата (`push.FCM`, ключ `FCM_KEY_FILE`, «gone» → токен забываем), `POST /api/v1/fcm` (телефон шлёт токен, null — выключить), `me.push`. Приложение: `Push.kt` — Firebase инициализируется вручную из BuildConfig (без плагина google-services; CI берёт значения из секрета `GOOGLE_SERVICES_JSON`, без него сборка без push), канал на каждый вид (alerts/clear/power/schedule/report/action; старый «other» удаляется), в push `key` (ключ тревоги: тег уведомления, відбій заменяет тревогу; бот передаёт вид и ключ через `main.tagged`/`Msg`) и `silent` (тихие часы → `setSilent`), фильтр «лише тривоги», нажатие открывает экран по виду (`tabFor`: alert/clear → тревоги, power/schedule → свет, остальное → лента) с текстом карточкой сверху (`EXTRA_TEXT`, `EXTRA_KIND`); лента — новые снизу (`reverseLayout`), `firebase-messaging` 26.0.3.
 - Android-приложение, этапы 7–8 (2026-12-18): каналы по видам (выше); кнопка 🚪 в шапке: «Закрити» (`finishAndRemoveTask`, push приходят) или «Вийти з акаунта» (снять FCM-токен на сервере, стереть токен, `cancelAll` уведомлений; push после выхода не показывается — `Push.show` проверяет `prefs.linked`).
 - Android-приложение, этап 9 (2026-12-18): `/app test` — пробный push только на телефоны чата (`app_feed` kind alert; без токенов — `app_test_none`). Виджет `Widget.kt` (RemoteViews, без Glance): тревоги по областям и свет по всем очередям из `/summary`; обновление — `updatePeriodMillis` 30 мин, `onResume`, после push (`Widget.afterPush`: alert/clear сразу, остальное ≤1/5 мин), по нажатию на строку «🔄 оновлено HH:mm» (broadcast `Widget.ACTION_REFRESH` → `AlertsWidget.onReceive`).
+
+- Android-приложение Funnel (2026-12-19): вторая сборка (product flavor `funnel`, пакет `ua.alertsvitlo.app.funnel`, имя «· Funnel», зелёная иконка, только HTTPS) — без Tailscale на телефоне, через публичный адрес `tailscale funnel --https=443 --set-path=/api/v1`. QR несёт оба адреса (`u` tailnet, `f` Funnel, `API_FUNNEL_URL`). Бот: запросы с `Tailscale-Funnel-Request: ?1` — без `API_FUNNEL_URL` 403, лимиты по `X-Forwarded-For` (`PUBLIC_RATE`=120/мин, `FAIL_LIMIT`), токен из QR одноразовый: `POST /api/v1/link` меняет его на постоянный (`app_devices.linked`), через Funnel — только обмен и только `LINK_TTL` (10 мин). Выпуски `funnel-vX.Y.Z` с `--latest=false` (по «Latest» обновляется основное) + постоянный prerelease `funnel-latest` (`funnel-version.txt` для проверки обновлений, `alerts-svitlo-funnel.apk`). Firebase для Funnel — пакет `.funnel` в `GOOGLE_SERVICES_JSON` (`.github/scripts/fcm-args.sh`), без него Funnel без push.
 
 ## Принятые решения и почему
 

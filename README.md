@@ -264,6 +264,46 @@ base64 -w0 alerts-release.jks      # Windows: [Convert]::ToBase64String([IO.File
 
 Без секретов выпуск пропускается с предупреждением.
 
+### Приложение Funnel (без Tailscale на телефоне)
+
+Вторая сборка того же приложения для тех, кому неудобно ставить Tailscale: подключается к боту
+через интернет по HTTPS-адресу [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
+(`https://<сервер>.<tailnet>.ts.net`). Ставится рядом с основным и не мешает ему: свой пакет
+`ua.alertsvitlo.app.funnel`, имя «Тривоги і світло · Funnel», зелёная иконка, свои выпуски
+`funnel-vX.Y.Z`. Постоянная ссылка на последнюю версию:
+[alerts-svitlo-funnel.apk](https://github.com/testbox017-lab/alerts_bot/releases/download/funnel-latest/alerts-svitlo-funnel.apk).
+Код общий (`android/`, product flavor `funnel`, отличия — `android/app/src/funnel/res` и `BuildConfig.FUNNEL`).
+
+Тот же QR из `/app add` подходит обоим приложениям: в нём адрес в tailnet (`u`) и адрес Funnel (`f`).
+
+Funnel делает API публичным, поэтому в боте для запросов через Funnel (tailscaled помечает их
+заголовком `Tailscale-Funnel-Request`, подделку снаружи стирает, адрес клиента — в `X-Forwarded-For`):
+
+- без `API_FUNNEL_URL` в `.env` такие запросы отклоняются (403) — это и выключатель;
+- не больше 120 запросов в минуту с одного адреса и 20 неверных токенов за 10 мин (429, в лог);
+- токен из QR одноразовый: приложение сразу меняет его на постоянный (`POST /api/v1/link`), а через
+  Funnel токен из QR годится только для этого обмена и только 10 минут после `/app add`. Фото QR-кода
+  потом ничего не открывает. (Через Tailscale старые версии приложения работают с токеном из QR как раньше.)
+- наружу открывается только путь `/api/v1` (`--set-path`), порт контейнера остаётся на `127.0.0.1`.
+
+На сервере (разово, от root; сначала посмотреть `tailscale serve status` — чужие правила не трогать):
+
+```bash
+# в админке Tailscale: DNS → MagicDNS и HTTPS Certificates включены; при первом запуске
+# funnel сам предложит добавить атрибут funnel в политику tailnet
+tailscale funnel --bg --https=443 --set-path=/api/v1 http://127.0.0.1:8081/api/v1
+tailscale funnel status                        # адрес вида https://<сервер>.<tailnet>.ts.net
+# .env
+API_FUNNEL_URL=https://<сервер>.<tailnet>.ts.net
+docker compose up -d --force-recreate
+# выключить: tailscale funnel --https=443 --set-path=/api/v1 off  (и убрать API_FUNNEL_URL)
+```
+
+Проверка с телефона без Tailscale: `https://<сервер>.<tailnet>.ts.net/api/v1/health` → `{"ok": true, …}`.
+Push в Funnel-приложение: в том же проекте Firebase добавить Android-приложение
+`ua.alertsvitlo.app.funnel` и заново положить скачанный `google-services.json` в секрет
+`GOOGLE_SERVICES_JSON` (без этого Funnel собирается без push, основное — как раньше).
+
 ### Push-уведомления (Firebase)
 
 Каждое сообщение бота в чат с подключённым телефоном приходит и push-уведомлением (FCM, только

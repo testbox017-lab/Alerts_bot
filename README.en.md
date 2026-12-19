@@ -159,6 +159,16 @@ high-priority channel, the rest on a normal one; "alerts only" filter in the app
 Android app `ua.alertsvitlo.app`, `google-services.json` content → repo secret `GOOGLE_SERVICES_JSON`;
 service-account key → `data/fcm-key.json` on the server and `FCM_KEY_FILE=/data/fcm-key.json`.
 
+**Funnel build (no Tailscale on the phone).** A second flavor of the same app (`ua.alertsvitlo.app.funnel`,
+"· Funnel" name, green icon, releases `funnel-vX.Y.Z`, permanent link `releases/download/funnel-latest/alerts-svitlo-funnel.apk`)
+installs next to the main one and talks to the bot over the public HTTPS address of Tailscale Funnel. The same
+`/app add` QR carries both addresses (`u` tailnet, `f` Funnel). Server: `tailscale funnel --bg --https=443
+--set-path=/api/v1 http://127.0.0.1:8081/api/v1` and `API_FUNNEL_URL=https://<server>.<tailnet>.ts.net` in `.env`
+(without it the bot rejects Funnel requests with 403). For Funnel requests (header `Tailscale-Funnel-Request`,
+client IP from `X-Forwarded-For`) the bot limits 120 requests/min and 20 bad tokens/10 min per IP, and the QR
+token is single-use: the app exchanges it for a permanent one (`POST /api/v1/link`) within 10 minutes.
+For push, add Android app `ua.alertsvitlo.app.funnel` to the Firebase project and update `GOOGLE_SERVICES_JSON`.
+
 ## Manual run / development
 
 ```bash

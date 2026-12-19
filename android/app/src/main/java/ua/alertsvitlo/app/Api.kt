@@ -17,6 +17,8 @@ sealed class ApiError(msg: String) : Exception(msg) {
     class Server(val code: Int) : ApiError("HTTP $code")
     class ReadOnly : ApiError("read_only")                 // телефону не дали /app full
     class Rejected(val error: String) : ApiError(error)    // бот не принял значение (400)
+    class FunnelOff : ApiError("funnel_off")               // на боте не задан API_FUNNEL_URL
+    class Busy : ApiError("too_many")                      // 429: ограничение частоты
 }
 
 /** Клиент HTTP API бота (bot/api.py). Менять можно только настройки (POST /settings, уровень full). */
@@ -34,7 +36,9 @@ class Api(private val base: String, private val token: String) {
             client.newCall(req).execute().use { r ->
                 when {
                     r.code == 401 || r.code == 404 -> throw ApiError.BadToken()
-                    r.code == 403 -> throw ApiError.ReadOnly()
+                    r.code == 403 -> throw if (runCatching { JSONObject(r.body.string()).optString("error") }
+                            .getOrNull() == "funnel_off") ApiError.FunnelOff() else ApiError.ReadOnly()
+                    r.code == 429 -> throw ApiError.Busy()
                     r.code == 400 -> throw ApiError.Rejected(
                         runCatching { JSONObject(r.body.string()).optString("error") }.getOrDefault("bad_request"))
                     !r.isSuccessful -> throw ApiError.Server(r.code)
@@ -50,6 +54,8 @@ class Api(private val base: String, private val token: String) {
         JSONObject(String(bytes(path, body)))
 
     suspend fun me() = json("/api/v1/me")
+    /** Обмен токена из QR на постоянный (QR после этого не действует). */
+    suspend fun link(): String = json("/api/v1/link", JSONObject()).getString("token")
     suspend fun summary() = json("/api/v1/summary")
     suspend fun alerts() = json("/api/v1/alerts")
     suspend fun power(day: String = "all") = json("/api/v1/power?day=$day")

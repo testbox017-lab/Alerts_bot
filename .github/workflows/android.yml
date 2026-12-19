@@ -1,5 +1,6 @@
-# Сборка Android-приложения (папка android/).
-# PR — debug-APK в артефактах. После мержа в main (изменения в android/) — сам берёт
+# Сборка Android-приложения (папка android/), две сборки из одного кода:
+# основное (tailnet, теги app-v*) и Funnel (без Tailscale на телефоне, теги funnel-v*).
+# PR — debug-APK обеих в артефактах. После мержа в main (изменения в android/) — сам берёт
 # следующий номер (patch+1 от последнего тега app-v*), собирает подписанный release-APK
 # и создаёт тег + выпуск на GitHub в этом же job (тег от GITHUB_TOKEN не запускает
 # другие workflow). Ручной тег app-vX.Y.Z тоже работает (смена минорной версии).
@@ -7,10 +8,10 @@ name: android
 
 on:
   pull_request:
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh"]
   push:
     branches: [main]
-    paths: ["android/**", ".github/workflows/android.yml"]
+    paths: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh"]
     tags: ["app-v*"]
   workflow_dispatch:
 
@@ -37,30 +38,18 @@ jobs:
       - name: Firebase config (push)
         env:
           GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ -z "$GS" ]; then
-            echo "::warning::Нет секрета GOOGLE_SERVICES_JSON — приложение собирается без push."
-            exit 0
-          fi
-          printf '%s' "$GS" > "$RUNNER_TEMP/gs.json"
-          c='.client[] | select(.client_info.android_client_info.package_name == "ua.alertsvitlo.app")'
-          app=$(jq -r "$c | .client_info.mobilesdk_app_id" "$RUNNER_TEMP/gs.json")
-          key=$(jq -r "$c | .api_key[0].current_key" "$RUNNER_TEMP/gs.json")
-          proj=$(jq -r .project_info.project_id "$RUNNER_TEMP/gs.json")
-          sender=$(jq -r .project_info.project_number "$RUNNER_TEMP/gs.json")
-          rm -f "$RUNNER_TEMP/gs.json"
-          if [ -z "$app" ] || [ "$app" = null ]; then
-            echo "::error::В google-services.json нет приложения ua.alertsvitlo.app"
-            exit 1
-          fi
-          echo "::add-mask::$key"
-          echo "FCM_ARGS=-PfcmAppId=$app -PfcmApiKey=$key -PfcmProjectId=$proj -PfcmSenderId=$sender" >> "$GITHUB_ENV"
-      - name: Build debug APK
-        run: gradle -p android assembleDebug lintDebug $FCM_ARGS --stacktrace
+        run: bash .github/scripts/fcm-args.sh
+      - name: Build debug APK (основное + Funnel)
+        run: gradle -p android assembleTailnetDebug assembleFunnelDebug lintTailnetDebug lintFunnelDebug $FCM_ARGS --stacktrace
       - uses: actions/upload-artifact@v5
         with:
           name: alerts-svitlo-debug
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/tailnet/debug/*.apk
+          retention-days: 14
+      - uses: actions/upload-artifact@v5
+        with:
+          name: alerts-svitlo-funnel-debug
+          path: android/app/build/outputs/apk/funnel/debug/*.apk
           retention-days: 14
 
   release:
@@ -90,7 +79,16 @@ jobs:
             echo "tagged=0" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-          echo "Версия: $v"
+          # сборка Funnel — своя нумерация (теги funnel-v*), всегда patch+1
+          last=$(git tag -l 'funnel-v*' | sed 's/^funnel-v//' | sort -V | tail -n1)
+          if [ -z "$last" ]; then
+            f="1.0.0"
+          else
+            IFS=. read -r a b c <<< "$last"
+            f="$a.$b.$((c + 1))"
+          fi
+          echo "funnel=$f" >> "$GITHUB_OUTPUT"
+          echo "Версия: $v, Funnel: $f"
 
       - name: Check signing secrets
         id: keys
@@ -118,24 +116,7 @@ jobs:
         if: steps.keys.outputs.ok == '1'
         env:
           GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
-        run: |
-          if [ -z "$GS" ]; then
-            echo "::warning::Нет секрета GOOGLE_SERVICES_JSON — приложение собирается без push."
-            exit 0
-          fi
-          printf '%s' "$GS" > "$RUNNER_TEMP/gs.json"
-          c='.client[] | select(.client_info.android_client_info.package_name == "ua.alertsvitlo.app")'
-          app=$(jq -r "$c | .client_info.mobilesdk_app_id" "$RUNNER_TEMP/gs.json")
-          key=$(jq -r "$c | .api_key[0].current_key" "$RUNNER_TEMP/gs.json")
-          proj=$(jq -r .project_info.project_id "$RUNNER_TEMP/gs.json")
-          sender=$(jq -r .project_info.project_number "$RUNNER_TEMP/gs.json")
-          rm -f "$RUNNER_TEMP/gs.json"
-          if [ -z "$app" ] || [ "$app" = null ]; then
-            echo "::error::В google-services.json нет приложения ua.alertsvitlo.app"
-            exit 1
-          fi
-          echo "::add-mask::$key"
-          echo "FCM_ARGS=-PfcmAppId=$app -PfcmApiKey=$key -PfcmProjectId=$proj -PfcmSenderId=$sender" >> "$GITHUB_ENV"
+        run: bash .github/scripts/fcm-args.sh
       - name: Build release APK
         if: steps.keys.outputs.ok == '1'
         env:
@@ -146,13 +127,18 @@ jobs:
         run: |
           export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
           echo "$KS" | base64 -d > "$ANDROID_KEYSTORE_FILE"
-          gradle -p android assembleRelease -PappVersion=${{ steps.ver.outputs.version }} $FCM_ARGS --stacktrace
-          rm -f "$ANDROID_KEYSTORE_FILE"
           v=${{ steps.ver.outputs.version }}
-          mkdir -p out
-          cp android/app/build/outputs/apk/release/app-release.apk "out/alerts-svitlo-$v.apk"
+          f=${{ steps.ver.outputs.funnel }}
+          # у сборок разные номера версий: отдельные запуски gradle с -PappVersion
+          gradle -p android assembleTailnetRelease -PappVersion=$v $FCM_ARGS --stacktrace
+          gradle -p android assembleFunnelRelease -PappVersion=$f $FCM_ARGS --stacktrace
+          rm -f "$ANDROID_KEYSTORE_FILE"
+          mkdir -p out funnel
+          cp android/app/build/outputs/apk/tailnet/release/app-tailnet-release.apk "out/alerts-svitlo-$v.apk"
           (cd out && sha256sum "alerts-svitlo-$v.apk" > "alerts-svitlo-$v.apk.sha256")
-          ls -l out
+          cp android/app/build/outputs/apk/funnel/release/app-funnel-release.apk "funnel/alerts-svitlo-funnel-$f.apk"
+          (cd funnel && sha256sum "alerts-svitlo-funnel-$f.apk" > "alerts-svitlo-funnel-$f.apk.sha256")
+          ls -l out funnel
 
       - name: Publish release
         if: steps.keys.outputs.ok == '1'
@@ -162,5 +148,29 @@ jobs:
           v=${{ steps.ver.outputs.version }}
           gh release create "app-v$v" out/* \
             --target "$GITHUB_SHA" \
+            --latest \
             --title "Приложение $v" \
             --notes "APK для ручной установки: скачать alerts-svitlo-$v.apk на телефон и открыть. Обновление — кнопкой «🔄 Перевірити оновлення» в приложении."
+
+      # Сборка Funnel: выпуск funnel-vX.Y.Z без пометки «Latest» (по «Latest» проверяет обновления
+      # основное приложение) + постоянный выпуск funnel-latest: номер версии для проверки
+      # обновлений и APK по неизменной ссылке …/releases/download/funnel-latest/alerts-svitlo-funnel.apk
+      - name: Publish Funnel release
+        if: steps.keys.outputs.ok == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          f=${{ steps.ver.outputs.funnel }}
+          gh release create "funnel-v$f" funnel/* \
+            --target "$GITHUB_SHA" \
+            --latest=false \
+            --title "Приложение Funnel $f" \
+            --notes "Отдельное приложение без Tailscale на телефоне (через Tailscale Funnel), ставится рядом с основным. APK: alerts-svitlo-funnel-$f.apk. Обновление — кнопкой «🔄 Перевірити оновлення» в приложении."
+          if ! gh release view funnel-latest >/dev/null 2>&1; then
+            gh release create funnel-latest --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Приложение Funnel — последняя версия" \
+              --notes "Постоянная ссылка на последнюю версию приложения Funnel: alerts-svitlo-funnel.apk. Файл funnel-version.txt — для проверки обновлений в приложении."
+          fi
+          echo "$f" > funnel-version.txt
+          cp "funnel/alerts-svitlo-funnel-$f.apk" alerts-svitlo-funnel.apk
+          gh release upload funnel-latest alerts-svitlo-funnel.apk funnel-version.txt --clobber

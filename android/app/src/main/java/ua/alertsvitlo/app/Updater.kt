@@ -11,7 +11,8 @@ import okhttp3.Request
 import java.io.File
 
 /**
- * Обновление приложения из GitHub Releases: выпуски с тегом app-vX.Y.Z и файлом *.apk.
+ * Обновление приложения из GitHub Releases. Основное приложение — выпуски app-vX.Y.Z
+ * (alerts-svitlo-X.Y.Z.apk), сборка Funnel — funnel-vX.Y.Z (alerts-svitlo-funnel-X.Y.Z.apk).
  * Ничего не делает в фоне — только по кнопке «Перевірити оновлення».
  */
 object Updater {
@@ -22,7 +23,7 @@ object Updater {
     }
 
     /** «1.2.10» → [1, 2, 10] для сравнения версий. */
-    fun parts(v: String): List<Int> = v.removePrefix("app-v").split(".").map { it.toIntOrNull() ?: 0 }
+    fun parts(v: String): List<Int> = v.substringAfterLast("-v").split(".").map { it.toIntOrNull() ?: 0 }
 
     fun newer(a: String, b: String): Boolean {
         val x = parts(a)
@@ -44,21 +45,38 @@ object Updater {
      */
     suspend fun check(current: String): Check = withContext(Dispatchers.IO) {
         val noRedirect = Api.client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+        val version = (if (BuildConfig.FUNNEL) funnelVersion() else latestVersion(noRedirect))
+            ?: return@withContext Check.UpToDate
+        if (!newer(version, current)) return@withContext Check.UpToDate
+        val apk = "$REPO/releases/download/${BuildConfig.RELEASE_PREFIX}$version/${BuildConfig.APK_NAME}-$version.apk"
+        // выпуск создаётся вместе с APK, но на всякий случай: файла ещё нет — «ещё собирается»
+        // github.com отвечает переадресацией на хранилище, если файл есть, и 404, если нет
+        val ready = noRedirect.newCall(Request.Builder().url(apk).head().build()).execute().use { it.code in 300..399 }
+        if (ready) Check.Found(version, apk) else Check.Building
+    }
+
+    /** Основное приложение: тег последнего выпуска («Latest» на GitHub — всегда app-v*). */
+    private fun latestVersion(noRedirect: okhttp3.OkHttpClient): String? {
         val location = noRedirect.newCall(Request.Builder().url("$REPO/releases/latest").head().build())
             .execute().use { r ->
                 if (r.code !in 300..399) throw ApiError.Server(r.code)
                 r.header("Location").orEmpty()
             }
         val tag = location.substringAfterLast("/tag/", "")
-        if (!tag.startsWith("app-v")) return@withContext Check.UpToDate
-        val version = tag.removePrefix("app-v")
-        if (!newer(version, current)) return@withContext Check.UpToDate
-        val apk = "$REPO/releases/download/$tag/alerts-svitlo-$version.apk"
-        // выпуск создаётся вместе с APK, но на всякий случай: файла ещё нет — «ещё собирается»
-        // github.com отвечает переадресацией на хранилище, если файл есть, и 404, если нет
-        val ready = noRedirect.newCall(Request.Builder().url(apk).head().build()).execute().use { it.code in 300..399 }
-        if (ready) Check.Found(version, apk) else Check.Building
+        return if (tag.startsWith("app-v")) tag.removePrefix("app-v") else null
     }
+
+    /**
+     * Сборка Funnel: её выпуски не помечаются «Latest» (чтобы не сбить основное приложение),
+     * поэтому номер последней версии лежит файлом в постоянном выпуске funnel-latest
+     * (его обновляет android.yml). GET по ссылке на файл выпуска — переадресация на хранилище.
+     */
+    private fun funnelVersion(): String? =
+        Api.client.newCall(Request.Builder().url("$REPO/releases/download/funnel-latest/funnel-version.txt").build())
+            .execute().use { r ->
+                if (!r.isSuccessful) throw ApiError.Server(r.code)
+                r.body.string().trim().takeIf { Regex("""\d+\.\d+\.\d+""").matches(it) }
+            }
 
     /**
      * Скачивает APK, сообщая прогресс (скачано, всего байт; всего = -1, если сервер не сказал),
