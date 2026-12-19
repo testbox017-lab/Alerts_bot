@@ -64,7 +64,8 @@ CREATE TABLE IF NOT EXISTS app_devices (
     level      TEXT NOT NULL DEFAULT 'read',
     fcm        TEXT,
     created    REAL NOT NULL,
-    last_seen  REAL
+    last_seen  REAL,
+    linked     INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE IF NOT EXISTS app_msgs (
     id      INTEGER PRIMARY KEY,
@@ -158,6 +159,9 @@ class DB:
                     self.c.execute("UPDATE subs SET summary=?", (config.DEFAULT_SUMMARY,))
                 if name == "remind_up":   # раньше «перед включенням» было то же время, что и перед отключением
                     self.c.execute("UPDATE subs SET remind_up = CASE WHEN remind_on=0 THEN 0 ELSE remind END")
+        if "linked" not in {r[1] for r in self.c.execute("PRAGMA table_info(app_devices)")}:
+            # телефоны, подключённые до одноразовых QR-кодов, считаются подключёнными
+            self.c.execute("ALTER TABLE app_devices ADD COLUMN linked INTEGER NOT NULL DEFAULT 1")
         self._migrate_queues()
         self.c.commit()
 
@@ -396,9 +400,10 @@ class DB:
 
     # ----- Android-приложение: устройства и лента сообщений -----
     def app_add(self, chat_id: int, name: str, token_hash: str, ts: float):
-        """Новое устройство чата; устройство с тем же именем заменяется (новый QR)."""
+        """Новое устройство чата; устройство с тем же именем заменяется (новый QR).
+        linked=0: токен из QR ещё не обменян на постоянный (POST /api/v1/link)."""
         self.c.execute("DELETE FROM app_devices WHERE chat_id=? AND name=?", (chat_id, name))
-        self.c.execute("INSERT INTO app_devices(chat_id,name,token_hash,created) VALUES(?,?,?,?)",
+        self.c.execute("INSERT INTO app_devices(chat_id,name,token_hash,created,linked) VALUES(?,?,?,?,0)",
                        (chat_id, name, token_hash, ts))
         self.c.commit()
 
@@ -408,10 +413,15 @@ class DB:
             f"SELECT {','.join(cols)} FROM app_devices WHERE chat_id=? ORDER BY created", (chat_id,))]
 
     def app_by_hash(self, token_hash: str) -> dict | None:
-        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen")
+        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen", "linked")
         r = self.c.execute(f"SELECT {','.join(cols)} FROM app_devices WHERE token_hash=?",
                            (token_hash,)).fetchone()
         return dict(zip(cols, r)) if r else None
+
+    def app_relink(self, device_id: int, token_hash: str):
+        """Токен из QR обменян на постоянный: старый (из QR) больше не действует."""
+        self.c.execute("UPDATE app_devices SET token_hash=?, linked=1 WHERE id=?", (token_hash, device_id))
+        self.c.commit()
 
     def app_seen(self, device_id: int, ts: float):
         self.c.execute("UPDATE app_devices SET last_seen=? WHERE id=?", (ts, device_id))

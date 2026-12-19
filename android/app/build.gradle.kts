@@ -24,10 +24,38 @@ android {
         targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersion
-        buildConfigField("String", "FCM_APP_ID", "\"${prop("fcmAppId")}\"")
-        buildConfigField("String", "FCM_API_KEY", "\"${prop("fcmApiKey")}\"")
         buildConfigField("String", "FCM_PROJECT_ID", "\"${prop("fcmProjectId")}\"")
         buildConfigField("String", "FCM_SENDER_ID", "\"${prop("fcmSenderId")}\"")
+    }
+
+    // Две сборки из одного кода, ставятся рядом (разные applicationId, имя и иконка):
+    //  tailnet — основное приложение, адрес бота в Tailscale (http://100.x.y.z:8081), выпуски app-v*;
+    //  funnel  — без Tailscale на телефоне, публичный HTTPS-адрес Tailscale Funnel, выпуски funnel-v*.
+    // Отличия: ресурсы в src/funnel/res (имя, иконка, тексты про подключение) и поля BuildConfig.
+    flavorDimensions += "access"
+    productFlavors {
+        create("tailnet") {
+            dimension = "access"
+            isDefault = true
+            buildConfigField("boolean", "FUNNEL", "false")
+            buildConfigField("String", "RELEASE_PREFIX", "\"app-v\"")
+            buildConfigField("String", "APK_NAME", "\"alerts-svitlo\"")
+            buildConfigField("String", "FCM_APP_ID", "\"${prop("fcmAppId")}\"")
+            buildConfigField("String", "FCM_API_KEY", "\"${prop("fcmApiKey")}\"")
+            // внутри Tailscale трафик шифрует сам Tailscale, адрес без HTTPS
+            manifestPlaceholders["cleartext"] = "true"
+        }
+        create("funnel") {
+            dimension = "access"
+            applicationIdSuffix = ".funnel"
+            buildConfigField("boolean", "FUNNEL", "true")
+            buildConfigField("String", "RELEASE_PREFIX", "\"funnel-v\"")
+            buildConfigField("String", "APK_NAME", "\"alerts-svitlo-funnel\"")
+            buildConfigField("String", "FCM_APP_ID", "\"${prop("fcmAppIdFunnel")}\"")
+            buildConfigField("String", "FCM_API_KEY", "\"${prop("fcmApiKeyFunnel")}\"")
+            // через интернет — только HTTPS
+            manifestPlaceholders["cleartext"] = "false"
+        }
     }
 
     // Ключ подписи — из секретов GitHub (workflow кладёт файл и пароли в переменные окружения).

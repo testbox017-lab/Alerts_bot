@@ -80,6 +80,8 @@
     <string name="saved">✅ Сохранено. Итог отправлен в чат.</string>
     <string name="bio_failed">Изменение не подтверждено.</string>
     <string name="err_rejected">Бот не принял изменение (%1$s).</string>
+    <string name="err_funnel_off">Доступ через Funnel на боте выключен (API_FUNNEL_URL). Пользуйтесь основным приложением через Tailscale.</string>
+    <string name="err_busy">Слишком много запросов, попробуйте через минуту.</string>
     <string name="ch_alerts">Тревоги</string>
     <string name="ch_clear">Отбои</string>
     <string name="ch_power">Свет: напоминания</string>

@@ -152,9 +152,16 @@ fun LinkScreen(prefs: Prefs, onLinked: () -> Unit) {
         status = checking
         scope.launch {
             try {
-                Api(base, link.token).me()
+                // токен из QR сразу меняем на постоянный: фото QR-кода потом ничего не открывает.
+                // Бот без /link (старая версия) ответит 404 — тогда остаётся токен из QR.
+                val token = try {
+                    Api(base, link.token).link()
+                } catch (e: ApiError.BadToken) {
+                    if (BuildConfig.FUNNEL) throw e else link.token
+                }
+                Api(base, token).me()
                 prefs.url = base
-                prefs.token = link.token
+                prefs.token = token
                 onLinked()
             } catch (e: CancellationException) {
                 throw e
@@ -348,6 +355,8 @@ fun errText(ctx: android.content.Context, e: Throwable): String = when (e) {
     is ApiError.Server -> ctx.getString(R.string.err_server, e.code)
     is ApiError.ReadOnly -> ctx.getString(R.string.edit_readonly, "…")
     is ApiError.Rejected -> ctx.getString(R.string.err_rejected, e.error)
+    is ApiError.FunnelOff -> ctx.getString(R.string.err_funnel_off)
+    is ApiError.Busy -> ctx.getString(R.string.err_busy)
     else -> e.message ?: e.javaClass.simpleName
 }
 

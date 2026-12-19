@@ -524,3 +524,120 @@ def test_app_test_command(monkeypatch):
     post(deps, "/api/v1/fcm", token, {"token": "f" * 40})
     asyncio.run(main.cmd_app(M(), cmd))
     assert fed == [(-1, "alert")] and replies[-1].startswith("🔔")
+
+
+# ---------- Tailscale Funnel и одноразовый QR ----------
+
+def req(deps, path, token=None, method="GET", headers=None, times=1):
+    async def go():
+        client = TestClient(TestServer(api.make_app(deps)))
+        await client.start_server()
+        try:
+            h = dict(headers or {})
+            if token:
+                h["Authorization"] = f"Bearer {token}"
+            for _ in range(times):
+                r = await client.request(method, path, headers=h)
+                body = await (r.json() if r.content_type == "application/json" else r.read())
+            return r.status, body
+        finally:
+            await client.close()
+    return asyncio.run(go())
+
+
+def funnel_hdr(ip="203.0.113.5"):
+    return {api.FUNNEL_HEADER: "?1", "X-Forwarded-For": ip}
+
+
+def test_link_uri_funnel():
+    uri = applink.link_uri("TOK", "http://100.1.2.3:8081", "https://ovh.tail.ts.net")
+    assert "&u=http%3A%2F%2F100.1.2.3%3A8081" in uri and uri.endswith("&f=https%3A%2F%2Fovh.tail.ts.net")
+    assert applink.link_uri("TOK", "", "https://x.ts.net") == "alertsvitlo://link?t=TOK&f=https%3A%2F%2Fx.ts.net"
+
+
+def test_funnel_off_by_default():
+    db = make_db()
+    token = add_device(db)
+    deps = make_deps(db)
+    assert req(deps, "/api/v1/health", headers=funnel_hdr()) == (403, {"error": "funnel_off"})
+    assert req(deps, "/api/v1/me", token, headers=funnel_hdr())[0] == 403
+    assert req(deps, "/api/v1/me", token)[0] == 200          # tailnet как раньше
+
+
+def test_link_exchange_over_funnel(monkeypatch):
+    db = make_db()
+    qr = add_device(db)
+    deps = make_deps(db)
+    deps.funnel = True
+    monkeypatch.setattr(api.time, "time", lambda: 100.0)
+    # токен из QR через интернет — только для обмена
+    assert req(deps, "/api/v1/me", qr, headers=funnel_hdr()) == (401, {"error": "link_required"})
+    status, body = req(deps, "/api/v1/link", qr, method="POST", headers=funnel_hdr())
+    assert status == 200 and body["token"] != qr
+    new = body["token"]
+    assert req(deps, "/api/v1/me", new, headers=funnel_hdr())[0] == 200
+    assert req(deps, "/api/v1/me", qr, headers=funnel_hdr())[0] == 401      # QR больше не действует
+    assert req(deps, "/api/v1/me", qr)[0] == 401
+    # повторный обмен постоянного токена ничего не меняет
+    assert req(deps, "/api/v1/link", new, method="POST", headers=funnel_hdr()) == (200, {"token": new})
+    assert db.app_devices(-1)[0]["name"] == "Телефон"
+
+
+def test_link_expires_over_funnel_but_not_tailnet(monkeypatch):
+    db = make_db()
+    qr = add_device(db)                 # created = 1.0
+    deps = make_deps(db)
+    deps.funnel = True
+    monkeypatch.setattr(api.time, "time", lambda: 1.0 + applink.LINK_TTL + 1)
+    assert req(deps, "/api/v1/link", qr, method="POST", headers=funnel_hdr())[0] == 401
+    # через tailnet старое приложение может пользоваться токеном из QR как раньше и обменять его
+    assert req(deps, "/api/v1/me", qr)[0] == 200
+    status, body = req(deps, "/api/v1/link", qr, method="POST")
+    assert status == 200 and body["token"] != qr
+
+
+def test_old_devices_count_as_linked(tmp_path):
+    import sqlite3
+    path = tmp_path / "old.db"
+    c = sqlite3.connect(path)
+    c.execute("CREATE TABLE app_devices (id INTEGER PRIMARY KEY, chat_id INTEGER NOT NULL, name TEXT NOT NULL,"
+              " token_hash TEXT NOT NULL UNIQUE, level TEXT NOT NULL DEFAULT 'read', fcm TEXT,"
+              " created REAL NOT NULL, last_seen REAL)")
+    c.execute("INSERT INTO app_devices(chat_id,name,token_hash,created) VALUES(-1,'POCO','h',1.0)")
+    c.commit()
+    c.close()
+    assert DB(path).app_by_hash("h")["linked"] == 1
+
+
+def test_funnel_limits_per_client_ip():
+    db = make_db()
+    deps = make_deps(db)
+    deps.funnel = True
+    status, body = req(deps, "/api/v1/me", "wrong", headers=funnel_hdr("198.51.100.1"),
+                       times=api.FAIL_LIMIT + 1)
+    assert status == 429 and body["error"] == "too_many_attempts"
+
+    async def go():
+        # неудачи одного адреса не мешают другому (через Funnel все приходят от tailscaled)
+        client = TestClient(TestServer(api.make_app(deps)))
+        await client.start_server()
+        try:
+            bad = funnel_hdr("198.51.100.1") | {"Authorization": "Bearer wrong"}
+            for _ in range(api.FAIL_LIMIT):
+                await client.get("/api/v1/me", headers=bad)
+            r1 = await client.get("/api/v1/me", headers=bad)
+            r2 = await client.get("/api/v1/me", headers=funnel_hdr("198.51.100.2") | {"Authorization": "Bearer x"})
+            return r1.status, r2.status
+        finally:
+            await client.close()
+    assert asyncio.run(go()) == (429, 401)
+
+
+def test_funnel_rate_limit(monkeypatch):
+    db = make_db()
+    deps = make_deps(db)
+    deps.funnel = True
+    monkeypatch.setattr(api, "PUBLIC_RATE", 5)
+    assert req(deps, "/api/v1/health", headers=funnel_hdr(), times=5)[0] == 200
+    assert req(deps, "/api/v1/health", headers=funnel_hdr(), times=6) == (429, {"error": "too_many_requests"})
+    assert req(deps, "/api/v1/health", times=10)[0] == 200    # tailnet без ограничения частоты
