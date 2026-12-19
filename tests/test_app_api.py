@@ -656,3 +656,10 @@ def test_link_deletes_qr_message_at_once():
     req(deps, "/api/v1/link", body["token"], method="POST")
     assert gone == [(-1, 555)]
     assert db.app_by_hash(applink.token_hash(body["token"]))["qr_msg"] is None
+
+
+def test_qr_caption_has_copyable_link():
+    uri = applink.link_uri("T<K", "http://100.1.2.3:8081", "https://x.ts.net")
+    cap = applink.qr_caption("📱 «Мій телефон»", "Той самий телефон?", uri)
+    assert cap.endswith("</code>") and "<code>alertsvitlo://link?t=T%3CK&amp;u=" in cap
+    assert len(cap) < 1024        # лимит подписи к фото в Telegram

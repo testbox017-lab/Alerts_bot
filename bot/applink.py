@@ -6,6 +6,7 @@
 """
 
 import hashlib
+import html
 import io
 import re
 import secrets
@@ -45,6 +46,12 @@ def link_uri(token: str, url: str = "", funnel: str = "") -> str:
     if funnel:
         q["f"] = funnel
     return f"{SCHEME}://link?{urlencode(q)}"
+
+
+def qr_caption(head: str, same: str, uri: str) -> str:
+    """Подпись к QR (HTML): текст + ссылка моноширинным шрифтом — в Telegram нажатие на неё
+    копирует ссылку, чтобы подключить приложение на том же телефоне, где открыт чат."""
+    return f"{html.escape(head)}\n\n{html.escape(same)}\n<code>{html.escape(uri)}</code>"
 
 
 def qr_png(data: str) -> bytes:

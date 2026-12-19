@@ -73,6 +73,7 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -85,6 +86,11 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     /** Нажатый push: его текст (карточкой сверху) и вид (какую вкладку открыть). */
     private val pushText = mutableStateOf<Opened?>(null)
+    /** Ссылка alertsvitlo://link?…, по которой открыли приложение (нажатие в Telegram). */
+    private val linkText = mutableStateOf<String?>(null)
+
+    private fun linkFrom(intent: Intent?): String? =
+        intent?.data?.takeIf { it.scheme == "alertsvitlo" && it.host == "link" }?.toString()
 
     override fun onResume() {
         super.onResume()
@@ -95,12 +101,16 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         opened(intent)?.let { pushText.value = it }
+        linkFrom(intent)?.let { linkText.value = it }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        if (savedInstanceState == null) pushText.value = opened(intent)
+        if (savedInstanceState == null) {
+            pushText.value = opened(intent)
+            linkText.value = linkFrom(intent)
+        }
         val prefs = Prefs(this)
         setContent {
             val ctx = LocalContext.current
@@ -120,7 +130,7 @@ class MainActivity : ComponentActivity() {
                             linked = false
                         }
                     } else {
-                        LinkScreen(prefs) { linked = true }
+                        LinkScreen(prefs, linkText) { linked = true }
                     }
                 }
             }
@@ -131,7 +141,7 @@ class MainActivity : ComponentActivity() {
 // ---------- Подключение: QR-код из /app add ----------
 
 @Composable
-fun LinkScreen(prefs: Prefs, onLinked: () -> Unit) {
+fun LinkScreen(prefs: Prefs, incoming: MutableState<String?>, onLinked: () -> Unit) {
     val scope = rememberCoroutineScope()
     var url by rememberSaveable { mutableStateOf(prefs.url) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -139,14 +149,16 @@ fun LinkScreen(prefs: Prefs, onLinked: () -> Unit) {
     val needUrl = stringResource(R.string.link_need_url)
     val badQr = stringResource(R.string.link_bad_qr)
     val checking = stringResource(R.string.link_checking)
+    val noQr = stringResource(R.string.link_no_qr)
+    val clipEmpty = stringResource(R.string.link_clip_empty)
     val ctx = LocalContext.current
 
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
-        val raw = result.contents ?: return@rememberLauncherForActivityResult
+    // Одна дорога для всех способов: камера, фото из галереи, вставка из буфера, нажатие на ссылку.
+    fun connect(raw: String) {
         val link = parseLink(raw)
-        if (link == null) { status = badQr; return@rememberLauncherForActivityResult }
+        if (link == null) { status = badQr; return }
         val base = link.url ?: url.takeIf { it.isNotBlank() }?.let(::normUrl)
-        if (base == null) { status = needUrl; return@rememberLauncherForActivityResult }
+        if (base == null) { status = needUrl; return }
         url = base
         busy = true
         status = checking
@@ -173,6 +185,24 @@ fun LinkScreen(prefs: Prefs, onLinked: () -> Unit) {
         }
     }
 
+    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.let(::connect)
+    }
+    // QR со снимка экрана: команда отправлена с этого же телефона, камерой его не отсканировать
+    val gallery = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        busy = true
+        scope.launch {
+            val text = QrImage.decode(ctx, uri)
+            busy = false
+            if (text == null) status = noQr else connect(text)
+        }
+    }
+    // alertsvitlo://link?… открыли нажатием на ссылку (MainActivity передаёт её сюда)
+    LaunchedEffect(incoming.value) {
+        incoming.value?.let { incoming.value = null; connect(it) }
+    }
+
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -193,6 +223,22 @@ fun LinkScreen(prefs: Prefs, onLinked: () -> Unit) {
                 )
             },
         ) { Text(stringResource(R.string.link_scan)) }
+        OutlinedButton(
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+        ) { Text(stringResource(R.string.link_gallery)) }
+        OutlinedButton(
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                val clip = ctx.getSystemService(android.content.ClipboardManager::class.java).primaryClip
+                val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
+                if (text.isNullOrBlank()) status = clipEmpty else connect(text)
+            },
+        ) { Text(stringResource(R.string.link_paste)) }
         OutlinedTextField(
             value = url, onValueChange = { url = it }, singleLine = true,
             label = { Text(stringResource(R.string.link_url_hint)) }, modifier = Modifier.fillMaxWidth(),

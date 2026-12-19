@@ -37,7 +37,9 @@ class Prefs(context: Context) {
 data class LinkInfo(val token: String, val url: String?)
 
 fun parseLink(raw: String): LinkInfo? {
-    val uri = android.net.Uri.parse(raw.trim())
+    // из буфера может прийти и весь текст сообщения бота — берём из него саму ссылку
+    val found = Regex("""alertsvitlo://link\?\S+""").find(raw)?.value ?: raw.trim()
+    val uri = android.net.Uri.parse(found)
     if (uri.scheme != "alertsvitlo" || uri.host != "link") return null
     val token = uri.getQueryParameter("t")?.takeIf { it.isNotBlank() } ?: return null
     val url = uri.getQueryParameter(if (BuildConfig.FUNNEL) "f" else "u")

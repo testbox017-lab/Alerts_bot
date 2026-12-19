@@ -3,12 +3,16 @@
     <string name="app_name">Тревоги и свет</string>
 
     <string name="link_title">Подключение к боту</string>
-    <string name="link_text">В чате с ботом @alerts_svitlo_bot (в группе — админ) отправьте /app add Мой телефон и отсканируйте QR-код, который придёт. Tailscale на телефоне должен быть включён.</string>
+    <string name="link_text">В чате с ботом @alerts_svitlo_bot (в группе — админ) отправьте /app add Мой телефон и отсканируйте QR-код, который придёт. Если чат открыт на этом же телефоне — нажмите в сообщении на ссылку (скопируется) и «📋 Вставить ссылку», или сделайте снимок экрана и «🖼 QR из фото». Tailscale на телефоне должен быть включён.</string>
     <string name="link_scan">📷 Сканировать QR-код</string>
     <string name="link_scan_prompt">Наведите камеру на QR-код от бота</string>
     <string name="link_url_hint">Адрес бота, напр. http://100.64.0.1:8081</string>
     <string name="link_need_url">В QR-коде нет адреса бота — впишите его вручную и отсканируйте ещё раз.</string>
     <string name="link_bad_qr">Это не QR-код от бота.</string>
+    <string name="link_gallery">🖼 QR из фото (снимок экрана)</string>
+    <string name="link_paste">📋 Вставить ссылку</string>
+    <string name="link_no_qr">На этом изображении не найден QR-код. Сделайте снимок экрана так, чтобы код был виден полностью.</string>
+    <string name="link_clip_empty">В буфере нет ссылки. Нажмите в сообщении бота на ссылку под QR-кодом — она скопируется.</string>
     <string name="link_checking">Проверяю связь с ботом…</string>
 
     <string name="tab_summary">Сводка</string>
