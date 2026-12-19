@@ -111,5 +111,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("com.google.zxing:core:3.4.1")   // та же версия, что у zxing-embedded: QR с картинки (QrImage)
     implementation("com.google.firebase:firebase-messaging:26.0.3")
 }

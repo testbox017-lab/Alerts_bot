@@ -30,6 +30,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- ссылка из сообщения /app add (alertsvitlo://link?t=…): подключение с того же телефона -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="alertsvitlo" android:host="link" />
+            </intent-filter>
         </activity>
 
         <!-- сканер QR из zxing-embedded: сразу портретная ориентация -->

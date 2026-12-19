@@ -2232,9 +2232,11 @@ async def cmd_app(m: Message, command: CommandObject):
         token = applink.new_token()
         db.app_add(m.chat.id, name, applink.token_hash(token), time.time())
         app_chats.add(m.chat.id)
-        png = applink.qr_png(applink.link_uri(token, config.API_PUBLIC_URL, config.API_FUNNEL_URL))
-        msg = await m.answer_photo(BufferedInputFile(png, "app_link.png"),
-                                   caption=T(lang, "app_qr", name=name, min=applink.QR_TTL // 60))
+        uri = applink.link_uri(token, config.API_PUBLIC_URL, config.API_FUNNEL_URL)
+        caption = applink.qr_caption(T(lang, "app_qr", name=name, min=applink.QR_TTL // 60),
+                                     T(lang, "app_qr_same"), uri)
+        msg = await m.answer_photo(BufferedInputFile(applink.qr_png(uri), "app_link.png"),
+                                   caption=caption, parse_mode="HTML")
         due = time.time() + applink.QR_TTL
         db.del_add(m.chat.id, msg.message_id, due)
         db.app_qr_msg(m.chat.id, name, msg.message_id)
