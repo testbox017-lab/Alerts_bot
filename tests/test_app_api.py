@@ -451,11 +451,76 @@ def test_fcm_send_statuses():
         async with aiohttp.ClientSession() as http:
             res = [await fcm.send(http, t, {"kind": k}) for t, k in (("ok", "alert"), ("gone", "power"),
                                                                      ("bad", "report"))]
+            fcm.api = "http://127.0.0.1:1/send"          # нет связи с Google
+            res.append(await fcm.send(http, "ok", {"kind": "alert"}))
         await srv.close()
         return res
 
-    assert asyncio.run(go()) == ["ok", "gone", "error"]
-    assert seen[0] == ("Bearer AT", "HIGH") and seen[1][1] == "NORMAL"
+    assert asyncio.run(go()) == ["ok", "gone", "retry", "retry"]
+    # напоминание о свете — тоже срочное, иначе спящий телефон покажет его с опозданием
+    assert [p for _, p in seen] == ["HIGH", "HIGH", "NORMAL"] and seen[0][0] == "Bearer AT"
+
+
+def push_setup(monkeypatch, fcm):
+    db = make_db()
+    token = add_device(db)
+    post(make_deps(db), "/api/v1/fcm", token, {"token": "f" * 40})
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "fcm", fcm)
+    monkeypatch.setattr(main, "http", None, raising=False)
+    monkeypatch.setattr(main, "app_chats", {-1})
+    monkeypatch.setattr(main.push, "RETRY_DELAYS", (0, 0))
+    return db
+
+
+class SeqFCM:
+    """Отвечает по очереди заданными итогами, дальше — ok."""
+    def __init__(self, *results):
+        self.results, self.sent = list(results), []
+
+    async def send(self, http, t, data):
+        self.sent.append(data)
+        return self.results.pop(0) if self.results else "ok"
+
+
+def test_push_retries_temporary_failure(monkeypatch):
+    for results, tries in ((["retry", "retry"], 3), (["retry"] * 9, 3), (["error"], 1), ([], 1)):
+        fcm = SeqFCM(*results)
+        db = push_setup(monkeypatch, fcm)
+        asyncio.run(main.push_out(-1, {"id": "1"}))
+        assert len(fcm.sent) == tries
+        assert len(db.app_push_targets(-1)) == 1        # сбой Google телефон не отключает
+
+
+def test_push_does_not_wait_for_telegram(monkeypatch):
+    """Telegram завис: push уходит сразу, и следующая пачка тревог не ждёт предыдущую."""
+    fcm = SeqFCM()
+    push_setup(monkeypatch, fcm)
+
+    async def run():
+        stuck = asyncio.Event()
+
+        class StuckBot:
+            sent = 0
+
+            async def send_message(self, *a, **kw):
+                self.sent += 1
+                await stuck.wait()
+        bot = StuckBot()
+        monkeypatch.setattr(main, "bot", bot, raising=False)
+        monkeypatch.setattr(main, "_alerts_lock", asyncio.Lock())
+        batches = [asyncio.create_task(main._send_alerts([(-1, main.tagged(t, k, "key"))]))
+                   for t, k in (("🚨 Тривога", "alert"), ("✅ Відбій", "clear"))]
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert [d["kind"] for d in fcm.sent] == ["alert", "clear"] and bot.sent == 1
+        assert int(fcm.sent[0]["id"]) < int(fcm.sent[1]["id"])
+        stuck.set()
+        await asyncio.gather(*batches)
+        await main.send_many([(-1, "💡 Світло")])
+        await asyncio.gather(*list(main._bg_tasks))
+        assert len(fcm.sent) == 3 and bot.sent == 3      # каждое — ровно один раз
+    asyncio.run(run())
 
 
 def test_fcm_token_endpoint_and_feed_push(monkeypatch):
