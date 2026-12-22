@@ -119,7 +119,15 @@ class Api(private val base: String, private val token: String, private val onRej
     suspend fun saveSettings(changes: JSONObject) = json("/api/v1/settings", changes)
     suspend fun messages(after: Long = 0, limit: Int = 300) = json("/api/v1/messages?after=$after&limit=$limit")
     suspend fun map(): ByteArray = bytes("/api/v1/map.png", timeout = 60)
-    suspend fun map24(): ByteArray = bytes("/api/v1/map24.png", timeout = 60)
+    suspend fun map24(type: String? = null): ByteArray =
+        bytes("/api/v1/map24.png" + if (type != null) "?type=$type" else "", timeout = 60)
+    suspend fun mapGif(): ByteArray = bytes("/api/v1/map.gif", timeout = 60)
+
+    /** Типы тревог за последние сутки: (id, название). */
+    suspend fun map24Types(): List<Pair<String, String>> {
+        val a = json("/api/v1/map24/types").optJSONArray("types") ?: return emptyList()
+        return (0 until a.length()).map { a.getJSONObject(it) }.map { it.optString("id") to it.optString("name") }
+    }
 
     companion object {
         private val TOKEN_ERRORS = setOf("bad_token", "link_required", "unauthorized")

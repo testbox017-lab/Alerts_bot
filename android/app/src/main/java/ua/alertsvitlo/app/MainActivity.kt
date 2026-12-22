@@ -5,14 +5,12 @@ package ua.alertsvitlo.app
 import android.app.LocaleManager
 import android.content.Intent
 import android.content.res.Configuration
-import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.LocaleList
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -65,8 +63,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -524,8 +520,7 @@ fun SummaryTab(api: Api, reload: Int) {
         val al = d.getJSONObject("alerts")
         val ctx = LocalContext.current
         Page {
-            TextCard(stringResource(R.string.alerts_now), al.optString("text"),
-                al.str("source")?.let { stringResource(R.string.source, it) })
+            AlertsNow(al, stringResource(R.string.alerts_now))
             val pw = d.optJSONArray("power")
             if (pw != null && pw.length() > 0) {
                 val lines = (0 until pw.length()).joinToString("\n\n") { i ->
@@ -553,39 +548,12 @@ fun AlertsTab(api: Api, reload: Int) {
     var days by rememberSaveable { mutableIntStateOf(1) }
     Loader("alerts/$days", reload, load = { api.alerts() to api.stats(days) }) { (al, st) ->
         Page {
-            TextCard(null, al.optString("text"), al.str("source")?.let { stringResource(R.string.source, it) })
+            AlertsNow(al, null)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = days == 1, onClick = { days = 1 }, label = { Text("📊 24 h") })
                 FilterChip(selected = days == 7, onClick = { days = 7 }, label = { Text("📅 7 d") })
             }
             TextCard(null, st.optString("text"))
-        }
-    }
-}
-
-@Composable
-fun PowerTab(api: Api, reload: Int) {
-    Loader("power", reload, load = { api.power() }) { d ->
-        Page { TextCard(null, d.optString("text")) }
-    }
-}
-
-@Composable
-fun MapTab(api: Api, reload: Int) {
-    var day by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !day, onClick = { day = false }, label = { Text(stringResource(R.string.map_now)) })
-            FilterChip(selected = day, onClick = { day = true }, label = { Text(stringResource(R.string.map_24)) })
-        }
-        Loader("map/$day", reload, load = {
-            val png = if (day) api.map24() else api.map()
-            BitmapFactory.decodeByteArray(png, 0, png.size) ?: throw ApiError.Server(503)
-        }) { bmp ->
-            Image(
-                bmp.asImageBitmap(), contentDescription = stringResource(R.string.tab_map),
-                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp), contentScale = ContentScale.FillWidth,
-            )
         }
     }
 }
@@ -599,11 +567,22 @@ fun FeedTab(api: Api, reload: Int) {
         if (items == null || items.length() == 0) {
             Page { Text(stringResource(R.string.feed_empty)) }
         } else {
-            val list = (0 until items.length()).map { items.getJSONObject(it) }
+            var filter by rememberSaveable { mutableStateOf(FeedFilter.All) }
+            val list = (0 until items.length()).map { items.getJSONObject(it) }.filter { filter.accepts(it.str("kind")) }
+            Column(Modifier.fillMaxSize()) {
+            Chips {
+                FeedFilter.entries.forEach { f ->
+                    FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(stringResource(f.label)) })
+                }
+            }
+            if (list.isEmpty()) {
+                Page { Text(stringResource(R.string.feed_empty_filter)) }
+                return@Column
+            }
             // как в Telegram: новые снизу, лента открывается на последнем (API отдаёт от новых к старым)
             // пришло новое, а лента стояла в самом низу — показать его (место в истории не сбивать)
-            val state = rememberLazyListState()
-            LaunchedEffect(list.first().optLong("id")) {
+            val state = key(filter) { rememberLazyListState() }
+            LaunchedEffect(filter, list.first().optLong("id")) {
                 if (state.firstVisibleItemIndex <= 1) state.scrollToItem(0)
             }
             LazyColumn(
@@ -618,6 +597,7 @@ fun FeedTab(api: Api, reload: Int) {
                         .atZone(ZoneId.of("Europe/Kyiv")).format(FEED_TIME)
                     TextCard(null, m.optString("text"), ts)
                 }
+            }
             }
         }
     }

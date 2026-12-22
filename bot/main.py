@@ -1065,6 +1065,17 @@ def history_kb(types: list[str], typ: str | None, lang: str | None) -> InlineKey
     return kb(rows)
 
 
+def types_since(rows, since: float) -> list[str]:
+    """Типы тревог, которые шли после since (строки журнала alert_log)."""
+    return [t for t in alerts.ALERT_TYPES
+            if any(a.get("alert_type") == t and (e is None or e > since) for a, _, e in rows)]
+
+
+def map24_types() -> list[str]:
+    since = time.time() - 86400
+    return types_since(db.alert_rows(since), since)
+
+
 async def map24_png(sub: Sub | None, typ: str | None = None) -> bytes:
     """Карта тревог за сутки — для приложения (GET /api/v1/map24.png)."""
     lang = sub.lang if sub else None
@@ -1090,8 +1101,7 @@ async def send_history_map(chat_id: int, sub: Sub | None, topic: int | None = No
     since, until = start.timestamp(), now.timestamp()
     period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
     rows = db.alert_rows(since)
-    types = [t for t in alerts.ALERT_TYPES
-             if any(a.get("alert_type") == t and (e is None or e > since) for a, _, e in rows)]
+    types = types_since(rows, since)
     img_period = period
     if typ in alerts.ALERT_TYPES:
         rows = [r for r in rows if r[0].get("alert_type") == typ]
@@ -1121,12 +1131,11 @@ _gif_cache: dict[tuple, tuple[float, bytes]] = {}   # (язык, области)
 GIF_CACHE_SECONDS = 120
 
 
-async def send_history_gif(chat_id: int, sub: Sub | None, topic: int | None = None):
-    """Анимация за сутки: карта тревог по часам (GIF)."""
+async def history_gif(sub: Sub | None, now: datetime | None = None) -> bytes:
+    """GIF: карта тревог по часам за сутки (для чата и приложения)."""
     lang = sub.lang if sub else None
-    now = datetime.now(TZ)
-    start = now - timedelta(days=1)
-    since, until = start.timestamp(), now.timestamp()
+    until = (now or datetime.now(TZ)).timestamp()
+    since = until - 86400
     mine = tuple(sub.oblasts) if sub else ()
     # Кэш — по возрасту, а не по «корзине» времени: иначе два запроса подряд на границе
     # двухминутки рисовали GIF заново (и тест кэша изредка падал).
@@ -1134,15 +1143,24 @@ async def send_history_gif(chat_id: int, sub: Sub | None, topic: int | None = No
     made, gif = _gif_cache.get(key, (0.0, None))
     if gif is None or until - made >= GIF_CACHE_SECONDS:
         rows = db.alert_rows(since)
-        try:
-            gif = await asyncio.to_thread(alertmap.animate, rows, since, until, mine, lang,
-                                          lambda t: f"{datetime.fromtimestamp(t, TZ):%d.%m %H:%M}")
-        except Exception as e:  # noqa: BLE001
-            log.exception("анимация карты тревог")
-            return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
-                                          message_thread_id=topic)
+        gif = await asyncio.to_thread(alertmap.animate, rows, since, until, mine, lang,
+                                      lambda t: f"{datetime.fromtimestamp(t, TZ):%d.%m %H:%M}")
         _gif_cache.clear()          # храним только последнюю: старые не нужны
         _gif_cache[key] = (until, gif)
+    return gif
+
+
+async def send_history_gif(chat_id: int, sub: Sub | None, topic: int | None = None):
+    """Анимация за сутки: карта тревог по часам (GIF)."""
+    lang = sub.lang if sub else None
+    now = datetime.now(TZ)
+    start = now - timedelta(days=1)
+    try:
+        gif = await history_gif(sub, now)
+    except Exception as e:  # noqa: BLE001
+        log.exception("анимация карты тревог")
+        return await bot.send_message(chat_id, T(lang, "map_error", x=alerts.err_text(e)),
+                                      message_thread_id=topic)
     period = f"{start:%d.%m %H:%M} – {now:%d.%m %H:%M}"
     await bot.send_animation(chat_id, BufferedInputFile(gif, "alerts_24h.gif"),
                              caption=T(lang, "gif_caption", x=period), message_thread_id=topic,
@@ -2393,7 +2411,7 @@ def api_deps() -> api.Deps:
         db=db, current_alerts=current_alerts,
         source_name=lambda lang: alerts.source_name(None, lang),
         schedule_text=schedule_text, stats_text=stats_text, describe=describe,
-        map_png=map_png, map24_png=map24_png,
+        map_png=map_png, map24_png=map24_png, map_gif=history_gif, map24_types=map24_types,
         power_name=power_name, power_oblast=power_oblast,
         options=app_options, queues=source_queues, change=app_change, push_on=fcm is not None,
         version=config.BOT_VERSION, funnel=bool(config.API_FUNNEL_URL), linked=app_linked,

@@ -244,6 +244,16 @@ def _sort_key(a: dict) -> tuple:
             title.lower(), a.get("alert_type") or "")
 
 
+def in_order(items, oblasts: list[str]) -> list[dict]:
+    """Тревоги в том же порядке, что и в fmt_list, — списком для приложения."""
+    order = {_norm(o): i for i, o in enumerate(oblasts)}
+
+    def key(a: dict) -> tuple:
+        ob = a.get("location_oblast") or a.get("location_title") or ""
+        return (order.get(_norm(ob), len(order)), ob, _sort_key(a))
+    return sorted(items, key=key)
+
+
 def fmt_list(items, oblasts: list[str], lang: str | None = None) -> str:
     """Список текущих тревог чата, сгруппированный по областям.
 
