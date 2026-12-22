@@ -9,7 +9,8 @@ API_PORT. Наружу порт не открывается: контейнер 
 Tailscale-Funnel-Request: ?1 (подделанный снаружи он стирает) и пишет адрес клиента
 в X-Forwarded-For. Для них: без API_FUNNEL_URL — 403; ограничение частоты на адрес
 клиента; токен из QR работает только для обмена (POST /api/v1/link) и только
-LINK_TTL секунд после /app add.
+LINK_TTL секунд после /app add; токен телефона, подключённого по Tailscale, через Funnel
+не принимается (app_devices.via).
 
 Каждый запрос — с заголовком «Authorization: Bearer <токен устройства>». Токен
 выдаёт бот командой /app add <имя> (QR-код), в базе лежит только его sha256.
@@ -39,6 +40,7 @@ API_VERSION = 1
 SEEN_EVERY = 60          # last_seen устройства пишем в базу не чаще раза в минуту
 FAIL_LIMIT = 20          # неверных токенов с одного адреса за FAIL_WINDOW — дальше 429
 FAIL_WINDOW = 600
+LINK_REPEAT = 60         # столько секунд повтор обмена с того же адреса отдаёт тот же токен
 PUBLIC_RATE = 120        # запросов в минуту с одного адреса через Funnel — дальше 429
 FUNNEL_HEADER = "Tailscale-Funnel-Request"
 TRACK_MAX = 5000         # сколько адресов помнить для ограничений (защита памяти)
@@ -63,6 +65,8 @@ class Deps:
     push_on: bool = False            # на сервере задан ключ Firebase
     version: str = "dev"
     funnel: bool = False             # задан API_FUNNEL_URL: запросы через Funnel разрешены
+    funnel_actions: bool = True      # менять настройки можно и телефонам, подключённым через интернет
+    logout: Callable[[dict], None] | None = None       # телефон вышел из аккаунта: сообщить в чат
     linked: Callable[[int, int], None] | None = None   # телефон подключился: удалить QR (чат, сообщение)
     now: Callable[[], datetime] = lambda: datetime.now(TZ)
 
@@ -70,6 +74,7 @@ class Deps:
 DEPS = web.AppKey("deps", Deps)
 FAILS = web.AppKey("fails", dict)
 HITS = web.AppKey("hits", dict)
+RELINK = web.AppKey("relink", dict)
 
 
 def _err(status: int, code: str) -> web.Response:
@@ -78,6 +83,12 @@ def _err(status: int, code: str) -> web.Response:
 
 def is_funnel(request: web.Request) -> bool:
     return request.headers.get(FUNNEL_HEADER) == "?1"
+
+
+def access_path(request: web.Request) -> str:
+    """Как телефон пришёл: "web" — по HTTPS-адресу .ts.net (Funnel; с включённым Tailscale —
+    через tailnet, но тоже через tailscaled, он ставит X-Forwarded-Host), "net" — прямо на порт API."""
+    return "web" if is_funnel(request) or "X-Forwarded-Host" in request.headers else "net"
 
 
 def client_ip(request: web.Request) -> str:
@@ -117,12 +128,16 @@ async def auth(request: web.Request, handler):
         return await handler(request)
     fails: dict[str, list[float]] = request.app[FAILS]
     recent = _recent(fails, ip, now, FAIL_WINDOW)
-    if len(recent) >= FAIL_LIMIT:
-        fails[ip] = recent
-        return _err(429, "too_many_attempts")
     header = request.headers.get("Authorization", "")
     token = header[7:].strip() if header.startswith("Bearer ") else ""
-    dev = deps.db.app_by_hash(applink.token_hash(token)) if token else None
+    hashed = applink.token_hash(token) if token else ""
+    if request.path == "/api/v1/link" and token:
+        # ответ на обмен не дошёл до телефона, и он повторил запрос: отдаём тот же токен
+        done = _relinked(request.app[RELINK], hashed, ip, now)
+        if done and deps.db.app_by_hash(applink.token_hash(done)):
+            return web.json_response({"token": done})
+    dev = deps.db.app_by_hash(hashed) if token else None
+    path = access_path(request)
     wall = time.time()
     if dev is not None and not dev["linked"] and funnel:
         # токен из QR через интернет: только обмен на постоянный и только вскоре после /app add
@@ -130,7 +145,14 @@ async def auth(request: web.Request, handler):
             return _err(401, "link_required")
         if wall - dev["created"] > applink.LINK_TTL:
             dev = None
+    if dev is not None and funnel and dev["via"] == "net":
+        dev = None      # токен основного приложения (Tailscale) из интернета не действует
     if dev is None:
+        # верный токен проходит и с адреса, где до этого много ошибались, — иначе телефон с
+        # отозванным токеном закрыл бы дорогу новому QR; паузу получают только неверные
+        if len(recent) >= FAIL_LIMIT:
+            fails[ip] = recent
+            return _err(429, "too_many_attempts")
         recent.append(now)
         fails[ip] = recent
         if len(recent) == FAIL_LIMIT:
@@ -140,10 +162,26 @@ async def auth(request: web.Request, handler):
     sub = deps.db.get(dev["chat_id"])
     if sub is None:
         return _err(404, "chat_not_set_up")
+    if dev["via"] is None:      # путь первого запроса; у подключённых раньше — при первом после обновления
+        deps.db.app_via(dev["id"], path)
+        dev["via"] = path
     if not dev["last_seen"] or wall - dev["last_seen"] >= SEEN_EVERY:
         deps.db.app_seen(dev["id"], wall)
     request["device"], request["sub"], request["token"] = dev, sub, token
     return await handler(request)
+
+
+def _relinked(done: dict[str, tuple[str, str, float]], hashed: str, ip: str, now: float) -> str | None:
+    """Постоянный токен, который этому же адресу уже выдали вместо токена из QR за LINK_REPEAT с."""
+    for k in [k for k, v in done.items() if now - v[2] >= LINK_REPEAT]:
+        del done[k]
+    token, was_ip, _ = done.get(hashed, (None, None, 0.0))
+    return token if was_ip == ip else None
+
+
+def can_edit(deps: Deps, dev: dict) -> bool:
+    return (dev["level"] == "full" and deps.change is not None
+            and (deps.funnel_actions or dev["via"] != "web"))
 
 
 # ---------- данные (чистые функции, проверяются тестами) ----------
@@ -230,7 +268,7 @@ async def h_me(request: web.Request):
     dev, sub = request["device"], request["sub"]
     return web.json_response({
         "api": API_VERSION, "version": deps.version, "push": deps.push_on,
-        "device": dev["name"], "level": dev["level"],
+        "device": dev["name"], "level": "full" if can_edit(deps, dev) else "read",
         "chat": {"id": sub.chat_id, "title": sub.title}, "lang": i18n.norm(sub.lang),
     })
 
@@ -312,13 +350,15 @@ async def h_queues(request: web.Request):
 
 async def h_link(request: web.Request):
     """Обмен токена из QR на постоянный: QR-код (и его фото) после этого ничего не открывает.
-    Уже обменянный токен возвращается как есть — повтор запроса безопасен."""
+    Уже обменянный токен возвращается как есть, а повтор со старым токеном с того же адреса
+    в течение LINK_REPEAT с — с тем же новым (см. auth): повтор запроса безопасен."""
     dev = request["device"]
     if dev["linked"]:
         return web.json_response({"token": request["token"]})
     deps: Deps = request.app[DEPS]
     token = applink.new_token()
     deps.db.app_relink(dev["id"], applink.token_hash(token))
+    request.app[RELINK][applink.token_hash(request["token"])] = (token, client_ip(request), time.monotonic())
     if dev.get("qr_msg") and deps.linked:
         deps.linked(dev["chat_id"], dev["qr_msg"])   # QR больше не нужен — убрать из чата сразу
     return web.json_response({"token": token})
@@ -337,10 +377,20 @@ async def h_fcm(request: web.Request):
     return web.json_response({"ok": True, "push": deps.push_on})
 
 
+async def h_logout(request: web.Request):
+    """«Вийти з акаунта» в приложении: токен телефона больше не действует (как /app revoke)."""
+    deps: Deps = request.app[DEPS]
+    dev = request["device"]
+    deps.db.app_revoke(dev["chat_id"], dev["name"])
+    if deps.logout:
+        deps.logout(dev)
+    return web.json_response({"ok": True})
+
+
 async def h_settings_post(request: web.Request):
     deps: Deps = request.app[DEPS]
     dev, sub = request["device"], request["sub"]
-    if dev["level"] != "full" or deps.change is None:
+    if not can_edit(deps, dev):
         return _err(403, "read_only")
     try:
         body = await request.json()
@@ -376,6 +426,7 @@ def make_app(deps: Deps) -> web.Application:
     app[DEPS] = deps
     app[FAILS] = {}
     app[HITS] = {}
+    app[RELINK] = {}
     app.router.add_get("/api/v1/health", h_health)
     app.router.add_get("/api/v1/me", h_me)
     app.router.add_get("/api/v1/summary", h_summary)
@@ -387,6 +438,7 @@ def make_app(deps: Deps) -> web.Application:
     app.router.add_get("/api/v1/options", h_options)
     app.router.add_post("/api/v1/link", h_link)
     app.router.add_post("/api/v1/fcm", h_fcm)
+    app.router.add_post("/api/v1/logout", h_logout)
     app.router.add_get("/api/v1/queues", h_queues)
     app.router.add_get("/api/v1/messages", h_messages)
     app.router.add_get("/api/v1/map.png", h_map)

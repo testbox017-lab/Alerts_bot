@@ -20,18 +20,37 @@ log = logging.getLogger("bot.push")
 SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 API = "https://fcm.googleapis.com/v1/projects/{project}/messages:send"
 HIGH_KINDS = {"alert", "clear"}     # тревоги и відбої — высокий приоритет (будят телефон в Doze)
-TITLE_MAX, BODY_MAX = 100, 1500
+TITLE_MAX = 100
+DATA_MAX = 3800     # байт на весь data (ключи и значения): больше 4096 FCM отклоняет сообщение
+
+
+def cut_bytes(text: str, limit: int) -> str:
+    """Обрезать по байтам UTF-8 (русская буква — 2 байта), не разрывая знак."""
+    raw = text.encode()
+    if len(raw) <= limit:
+        return text
+    return raw[:max(0, limit - 3)].decode(errors="ignore") + "…"
 
 
 def payload(msg_id: int, kind: str, text: str, chat: str | None,
-            key: str | None = None, silent: bool = False) -> dict[str, str]:
+            key: str | None = None, silent: bool = False, ts: float | None = None,
+            test: bool = False) -> dict[str, str]:
     """data-сообщение FCM (все значения — строки): первая строка — заголовок, остальное — текст.
     key — ключ тревоги: відбій с тем же key заменяет уведомление о тревоге на телефоне;
-    silent — тихие часы чата: уведомление без звука (кроме начала тревоги)."""
+    silent — тихие часы чата: уведомление без звука (кроме начала тревоги);
+    ts — время сообщения (опоздавший push показывает его, а не время доставки);
+    test — пробное: телефон показывает его при любых фильтрах по видам."""
     first, _, rest = text.strip().partition("\n")
-    return {"id": str(msg_id), "kind": kind, "title": first[:TITLE_MAX],
-            "body": rest.strip()[:BODY_MAX], "chat": chat or "",
+    data = {"id": str(msg_id), "kind": kind, "title": first[:TITLE_MAX],
+            "chat": (chat or "")[:TITLE_MAX],
             "key": key or "", "silent": "1" if silent else "0"}
+    if ts is not None:
+        data["ts"] = str(int(ts))
+    if test:
+        data["test"] = "1"
+    used = sum(len(k.encode()) + len(v.encode()) for k, v in data.items()) + len("body")
+    data["body"] = cut_bytes(rest.strip(), DATA_MAX - used)
+    return data
 
 
 def _b64(data: bytes) -> str:

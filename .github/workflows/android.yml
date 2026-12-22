@@ -39,8 +39,10 @@ jobs:
         env:
           GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: bash .github/scripts/fcm-args.sh
-      - name: Build debug APK (основное + Funnel)
-        run: gradle -p android assembleTailnetDebug assembleFunnelDebug lintTailnetDebug lintFunnelDebug $FCM_ARGS --stacktrace
+      - name: Build debug APK, lint, tests (основное + Funnel)
+        run: >-
+          gradle -p android assembleTailnetDebug assembleFunnelDebug lintTailnetDebug lintFunnelDebug
+          testTailnetDebugUnitTest testFunnelDebugUnitTest $FCM_ARGS --stacktrace
       - uses: actions/upload-artifact@v5
         with:
           name: alerts-svitlo-debug
@@ -64,11 +66,15 @@ jobs:
 
       - name: Version
         id: ver
+        # Перезапуск после сбоя на полпути: если на этом коммите уже есть тег сборки, берём его
+        # номер (а не +1) — у основной и Funnel отдельно; готовый выпуск ниже не перезаписывается.
         run: |
           if [[ "$GITHUB_REF" == refs/tags/app-v* ]]; then
             v="${GITHUB_REF#refs/tags/app-v}"
-            echo "tagged=1" >> "$GITHUB_OUTPUT"
           else
+            v=$(git tag -l 'app-v*' --points-at "$GITHUB_SHA" | sed 's/^app-v//' | sort -V | tail -n1)
+          fi
+          if [ -z "$v" ]; then
             last=$(git tag -l 'app-v*' | sed 's/^app-v//' | sort -V | tail -n1)
             if [ -z "$last" ]; then
               v="1.0.0"
@@ -76,16 +82,18 @@ jobs:
               IFS=. read -r a b c <<< "$last"
               v="$a.$b.$((c + 1))"
             fi
-            echo "tagged=0" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
           # сборка Funnel — своя нумерация (теги funnel-v*), всегда patch+1
-          last=$(git tag -l 'funnel-v*' | sed 's/^funnel-v//' | sort -V | tail -n1)
-          if [ -z "$last" ]; then
-            f="1.0.0"
-          else
-            IFS=. read -r a b c <<< "$last"
-            f="$a.$b.$((c + 1))"
+          f=$(git tag -l 'funnel-v*' --points-at "$GITHUB_SHA" | sed 's/^funnel-v//' | sort -V | tail -n1)
+          if [ -z "$f" ]; then
+            last=$(git tag -l 'funnel-v*' | sed 's/^funnel-v//' | sort -V | tail -n1)
+            if [ -z "$last" ]; then
+              f="1.0.0"
+            else
+              IFS=. read -r a b c <<< "$last"
+              f="$a.$b.$((c + 1))"
+            fi
           fi
           echo "funnel=$f" >> "$GITHUB_OUTPUT"
           echo "Версия: $v, Funnel: $f"
@@ -146,6 +154,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           v=${{ steps.ver.outputs.version }}
+          if gh release view "app-v$v" >/dev/null 2>&1; then
+            echo "Выпуск app-v$v уже есть — не трогаем."
+            exit 0
+          fi
           gh release create "app-v$v" out/* \
             --target "$GITHUB_SHA" \
             --latest \
@@ -161,11 +173,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           f=${{ steps.ver.outputs.funnel }}
-          gh release create "funnel-v$f" funnel/* \
-            --target "$GITHUB_SHA" \
-            --latest=false \
-            --title "Приложение Funnel $f" \
-            --notes "Отдельное приложение без Tailscale на телефоне (через Tailscale Funnel), ставится рядом с основным. APK: alerts-svitlo-funnel-$f.apk. Обновление — кнопкой «🔄 Перевірити оновлення» в приложении."
+          if gh release view "funnel-v$f" >/dev/null 2>&1; then
+            # выпуск уже есть (перезапуск): в funnel-latest должен попасть тот же самый файл
+            gh release download "funnel-v$f" --pattern '*.apk' --dir funnel --clobber
+          else
+            gh release create "funnel-v$f" funnel/* \
+              --target "$GITHUB_SHA" \
+              --latest=false \
+              --title "Приложение Funnel $f" \
+              --notes "Отдельное приложение без Tailscale на телефоне (через Tailscale Funnel), ставится рядом с основным. APK: alerts-svitlo-funnel-$f.apk. Обновление — кнопкой «🔄 Перевірити оновлення» в приложении."
+          fi
           if ! gh release view funnel-latest >/dev/null 2>&1; then
             gh release create funnel-latest --target "$GITHUB_SHA" --prerelease --latest=false \
               --title "Приложение Funnel — последняя версия" \

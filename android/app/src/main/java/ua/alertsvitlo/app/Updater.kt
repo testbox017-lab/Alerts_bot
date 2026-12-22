@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
@@ -99,6 +100,7 @@ object Updater {
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
+                            ensureActive()      // ушли с экрана — докачивать незачем
                             out.write(buf, 0, n)
                             digest.update(buf, 0, n)
                             done += n

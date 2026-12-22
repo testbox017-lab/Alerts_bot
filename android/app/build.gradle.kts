@@ -93,6 +93,9 @@ android {
         checkReleaseBuilds = false
     }
 
+    // OkHttp в тестах на JVM зовёт android.util.Log — без этого падает
+    testOptions { unitTests.isReturnDefaultValues = true }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -113,4 +116,8 @@ dependencies {
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
     implementation("com.google.zxing:core:3.4.1")   // та же версия, что у zxing-embedded: QR с картинки (QrImage)
     implementation("com.google.firebase:firebase-messaging:26.0.3")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
+    testImplementation("org.json:json:20250517")     // на телефоне org.json есть в Android, в тестах — заглушка
 }

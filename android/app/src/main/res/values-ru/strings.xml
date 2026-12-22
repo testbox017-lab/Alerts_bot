@@ -27,7 +27,6 @@
     <string name="exit_title">Выход</string>
     <string name="exit_close">✖ Закрыть приложение (уведомления будут приходить)</string>
     <string name="exit_logout">🔓 Выйти из аккаунта (отключить телефон от бота)</string>
-    <string name="loading">Загрузка…</string>
     <string name="alerts_now">🚨 Тревоги сейчас</string>
     <string name="power_now">💡 Свет</string>
     <string name="source">Источник: %1$s</string>
@@ -92,8 +91,7 @@
     <string name="ch_schedule">Графики: обновления и предупреждения</string>
     <string name="ch_report">Сводки и статистика</string>
     <string name="ch_action">Действия и проверки</string>
-    <string name="only_alerts">Уведомлять только о тревогах и отбоях</string>
-    <string name="notif_settings">🔔 Настройки уведомлений (выключить, звук)</string>
+    <string name="notif_settings">🔔 Настройки уведомлений (звук по видам)</string>
     <string name="lang_button">🌐 Язык</string>
     <string name="lang_title">Язык приложения</string>
     <string name="lang_system">Как в системе</string>
@@ -122,4 +120,18 @@
     <string name="update_installer_open">📦 Подтвердите установку в окне Android. Настройки и подключение сохранятся.</string>
     <string name="update_bad_file">⚠ Файл повреждён (не совпал SHA-256). Попробуйте ещё раз.</string>
     <string name="update_dl_failed">Не удалось скачать обновление: %1$s</string>
+    <string name="link_expired">Этот код уже не действует: он одноразовый. Отправьте /app add в чате ещё раз.</string>
+    <string name="link_again">Телефон уже подключён. Отключить его и подключить заново по новой ссылке?</string>
+    <string name="logout_offline">Телефон отключён, но бот об этом не узнал: нет связи. Отправьте в чате: /app revoke %1$s</string>
+    <string name="err_url">Адрес бота вписан с ошибкой.</string>
+    <string name="updated_at">обновлено %1$s</string>
+    <string name="notif_title">🔔 Уведомления</string>
+    <string name="push_master">Получать уведомления</string>
+    <string name="push_off_user">🔕 Уведомления выключены: бот не присылает их на этот телефон.</string>
+    <string name="bio_off">Выключить подтверждение?</string>
+    <string name="update_card">🆕 Вышла новая версия приложения: %1$s</string>
+    <string name="update_card_yes">Обновить</string>
+    <string name="update_card_later">Позже</string>
+    <string name="widget_stale">⚠ нет связи, данные за %1$s · 🔄 нажмите, чтобы обновить</string>
+    <string name="widget_retry">🔄 нажмите, чтобы обновить</string>
 </resources>

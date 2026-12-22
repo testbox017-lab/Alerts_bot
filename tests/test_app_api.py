@@ -355,10 +355,19 @@ def test_app_change_applies_and_reports(monkeypatch):
         sent.append((chat_id, text))
     monkeypatch.setattr(main, "db", db, raising=False)
     monkeypatch.setattr(main, "send", fake_send)
-    new = asyncio.run(main.app_change(db.get(-1), {"remind": 15, "quiet": "22:00-07:00"}, "POCO"))
+
+    def change(sub, body):
+        async def run():
+            res = await main.app_change(sub, body, "POCO")
+            await asyncio.gather(*list(main._bg_tasks))      # сообщение в чат уходит в фоне
+            return res
+        return asyncio.run(run())
+    body = {"remind": 15, "quiet": "22:00-07:00"}
+    new = change(db.get(-1), body)
     assert new.remind == 15 and new.quiet == "22:00-07:00"
     assert len(sent) == 1 and sent[0][0] == -1 and sent[0][1].startswith("📱 З додатку «POCO»")
-    asyncio.run(main.app_change(new, {}, "POCO"))       # без изменений — сообщения нет
+    change(new, {})         # без изменений — сообщения нет
+    change(new, body)       # повтор того же запроса — тоже
     assert len(sent) == 1
 
 
@@ -490,9 +499,9 @@ def test_test_command_pushes_as_alert(monkeypatch):
     monkeypatch.setattr(main, "db", db, raising=False)
     monkeypatch.setattr(main, "bot", FakeBot(), raising=False)
     monkeypatch.setattr(main, "TEST_DELAY", 0)
-    monkeypatch.setattr(main, "app_feed", lambda chat_id, text, kind=None: fed.append((chat_id, kind)))
+    monkeypatch.setattr(main, "app_feed", lambda chat_id, text, kind=None, test=False: fed.append((chat_id, kind, test)))
     asyncio.run(main.send_test(-1, None))
-    assert fed == [(-1, "alert")]
+    assert fed == [(-1, "alert", True)]
 
 
 def test_app_test_command(monkeypatch):
@@ -515,7 +524,7 @@ def test_app_test_command(monkeypatch):
     monkeypatch.setattr(main, "guard", ok)
     monkeypatch.setattr(main.config, "API_PORT", 8081)
     monkeypatch.setattr(main, "fcm", object())
-    monkeypatch.setattr(main, "app_feed", lambda chat_id, text, kind=None: fed.append((chat_id, kind)))
+    monkeypatch.setattr(main, "app_feed", lambda chat_id, text, kind=None, test=False: fed.append((chat_id, kind, test)))
     cmd = type("C", (), {"args": "test"})()
     asyncio.run(main.cmd_app(M(), cmd))
     assert fed == [] and "🔕" in replies[-1]
@@ -523,7 +532,7 @@ def test_app_test_command(monkeypatch):
     deps.push_on = True
     post(deps, "/api/v1/fcm", token, {"token": "f" * 40})
     asyncio.run(main.cmd_app(M(), cmd))
-    assert fed == [(-1, "alert")] and replies[-1].startswith("🔔")
+    assert fed == [(-1, "alert", True)] and replies[-1].startswith("🔔")
 
 
 # ---------- Tailscale Funnel и одноразовый QR ----------
@@ -663,3 +672,114 @@ def test_qr_caption_has_copyable_link():
     cap = applink.qr_caption("📱 «Мій телефон»", "Той самий телефон?", uri)
     assert cap.endswith("</code>") and "<code>alertsvitlo://link?t=T%3CK&amp;u=" in cap
     assert len(cap) < 1024        # лимит подписи к фото в Telegram
+
+
+# ---------- надёжность: повтор обмена, путь доступа, выход, размер push ----------
+
+def test_link_repeat_gives_same_token(monkeypatch):
+    """Ответ на обмен потерялся — телефон повторяет запрос со старым токеном."""
+    db = make_db()
+    qr = add_device(db)
+    deps = make_deps(db)
+    deps.funnel = True
+    monkeypatch.setattr(api.time, "time", lambda: 100.0)
+
+    async def go():
+        client = TestClient(TestServer(api.make_app(deps)))
+        await client.start_server()
+
+        async def link(ip):
+            r = await client.post("/api/v1/link", headers=funnel_hdr(ip) | {"Authorization": f"Bearer {qr}"})
+            return r.status, (await r.json()).get("token")
+        try:
+            first = await link("203.0.113.5")
+            again = await link("203.0.113.5")
+            other = await link("203.0.113.6")           # чужой адрес с тем же QR — нет
+            monkeypatch.setattr(api, "LINK_REPEAT", 0)
+            late = await link("203.0.113.5")
+            return first, again, other, late
+        finally:
+            await client.close()
+    first, again, other, late = asyncio.run(go())
+    assert first[0] == 200 and again == first
+    assert other[0] == 401 and late[0] == 401
+
+
+def test_good_token_passes_from_blocked_address():
+    db = make_db()
+    token = add_device(db)
+    deps = make_deps(db)
+
+    async def go():
+        client = TestClient(TestServer(api.make_app(deps)))
+        await client.start_server()
+        try:
+            for _ in range(api.FAIL_LIMIT + 1):
+                bad = await client.get("/api/v1/me", headers={"Authorization": "Bearer wrong"})
+            good = await client.get("/api/v1/me", headers={"Authorization": f"Bearer {token}"})
+            return bad.status, good.status
+        finally:
+            await client.close()
+    assert asyncio.run(go()) == (429, 200)
+
+
+def test_tailscale_token_refused_over_funnel(monkeypatch):
+    db = make_db()
+    monkeypatch.setattr(api.time, "time", lambda: 100.0)
+    deps = make_deps(db)
+    deps.funnel = True
+    main_app = req(deps, "/api/v1/link", add_device(db, name="main"), method="POST")[1]["token"]
+    assert db.app_by_hash(applink.token_hash(main_app))["via"] == "net"
+    assert req(deps, "/api/v1/me", main_app, headers=funnel_hdr())[0] == 401
+    assert req(deps, "/api/v1/me", main_app)[0] == 200
+    # сборка Funnel с включённым Tailscale: без признака Funnel, но через tailscaled
+    qr = add_device(db, name="fun")
+    fun = req(deps, "/api/v1/link", qr, method="POST", headers={"X-Forwarded-Host": "x.ts.net"})[1]["token"]
+    assert db.app_by_hash(applink.token_hash(fun))["via"] == "web"
+    assert req(deps, "/api/v1/me", fun, headers=funnel_hdr())[0] == 200
+
+
+def test_funnel_actions_switch():
+    db = make_db()
+    token = add_device(db)
+    db.app_level(-1, "Телефон", "full")
+    db.app_via(db.app_devices(-1)[0]["id"], "web")
+    deps = make_deps(db)
+
+    async def change(sub, body, device):
+        return sub
+    deps.change = change
+    assert call(deps, "/api/v1/me", token)[2]["level"] == "full"
+    assert post(deps, "/api/v1/settings", token, {"remind": 5})[0] == 200
+    deps.funnel_actions = False
+    assert call(deps, "/api/v1/me", token)[2]["level"] == "read"
+    assert post(deps, "/api/v1/settings", token, {"remind": 5}) == (403, {"error": "read_only"})
+
+
+def test_logout_revokes_and_reports(monkeypatch):
+    db = make_db()
+    token = add_device(db)
+    sent = []
+
+    async def fake_send(chat_id, text):
+        sent.append((chat_id, text))
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "send", fake_send)
+    monkeypatch.setattr(main, "app_chats", {-1})
+    deps = make_deps(db)
+    deps.logout = main.app_logout
+    assert post(deps, "/api/v1/logout", token, {}) == (200, {"ok": True})
+    assert db.app_devices(-1) == [] and main.app_chats == set()
+    assert len(sent) == 1 and sent[0][0] == -1 and "Телефон" in sent[0][1]
+    assert call(deps, "/api/v1/me", token)[0] == 401
+
+
+def test_push_payload_fits_fcm_limit():
+    from bot import push
+    text = "📊 " + "Ї" * 500 + "\n" + "Довгий текст зведення 🚨 " * 400
+    p = push.payload(123456, "report", text, "Ч" * 300, key="Область|" + "г" * 200 + "|air_raid",
+                     ts=1766390000.7, test=True)
+    size = sum(len(k.encode()) + len(v.encode()) for k, v in p.items())
+    assert push.DATA_MAX - 5 <= size <= push.DATA_MAX < 4096
+    assert p["body"].endswith("…") and p["ts"] == "1766390000" and p["test"] == "1"
+    assert push.cut_bytes("коротко", 100) == "коротко"

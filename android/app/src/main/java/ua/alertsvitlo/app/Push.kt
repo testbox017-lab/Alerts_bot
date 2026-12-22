@@ -16,8 +16,12 @@ import com.google.firebase.messaging.RemoteMessage
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -33,7 +37,7 @@ class App : Application() {
  * Push от бота (FCM, только data). Каждое сообщение бота в чат приходит с видом kind —
  * у каждого вида свой канал (звук и важность настраиваются в Android по видам).
  * key — ключ тревоги: відбій с тем же key заменяет уведомление о тревоге.
- * silent=1 — тихие часы чата: без звука. Фильтр «Тільки тривоги» оставляет тревоги и відбої.
+ * silent=1 — тихие часы чата: без звука. Виды, выключенные в «Ще», не показываются (кроме test=1).
  * Нажатие открывает экран по виду. В фоне приложение ничего не опрашивает — только принимает push.
  */
 object Push {
@@ -52,7 +56,13 @@ object Push {
         CHANNELS.firstOrNull { it.first.first == kind }?.first?.second ?: CH_ALERTS
     const val EXTRA_TEXT = "push_text"
     const val EXTRA_KIND = "push_kind"
-    private val ALERT_KINDS = setOf("alert", "clear")
+    private const val SEEN_MAX = 300
+
+    /** Виды сообщений и их названия — для переключателей в «Ще». */
+    val kinds: List<Pair<String, Int>> = CHANNELS.map { it.first.first to it.first.third }
+
+    /** Растёт с каждым push: открытый экран по нему перечитывает данные. */
+    val arrived = MutableStateFlow(0)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** В сборке есть настройки Firebase (секрет GOOGLE_SERVICES_JSON в CI). */
@@ -83,30 +93,71 @@ object Push {
         }
     }
 
-    /** Сообщить боту токен этого телефона. -> включён ли push на сервере. */
-    suspend fun register(api: Api): Boolean {
-        if (!built) return false
-        return api.setFcm(fcmToken()).optBoolean("push")
+    private val tokenLock = Mutex()
+
+    /** Сообщить боту токен этого телефона или, если push выключены в «Ще», что слать не нужно. */
+    suspend fun sync(context: Context) = tokenLock.withLock {
+        val prefs = Prefs(context)
+        if (built && prefs.linked) Session.api(context).setFcm(if (prefs.pushOn) fcmToken() else null)
     }
 
-    /** При отключении телефона: бот перестаёт слать push, токен Firebase удаляется. */
-    suspend fun unregister(api: Api) {
-        runCatching { api.setFcm(null) }
-        if (built) runCatching { FirebaseMessaging.getInstance().deleteToken() }
+    /** После выхода: токен Firebase удаляется — даже если бот о выходе не узнал, следующий push
+     *  Google отклонит, и бот забудет токен. Уже подключились заново — токен нужен, не трогаем. */
+    suspend fun dropToken(context: Context) = tokenLock.withLock {
+        if (!built || Prefs(context).linked) return@withLock
+        suspendCancellableCoroutine { cont ->
+            FirebaseMessaging.getInstance().deleteToken().addOnCompleteListener { cont.resume(Unit) }
+        }
+    }
+
+    // ----- порядок уведомлений об одной тревоге -----
+    private fun seen(context: Context) = context.getSharedPreferences("push_seen", Context.MODE_PRIVATE)
+
+    fun forgetSeen(context: Context) = seen(context).edit().clear().apply()
+
+    /** Тревога, дошедшая позже своего відбою, не должна заменить его в шторке. Номера сообщений
+     *  бота только растут: показываем, если номер не меньше последнего показанного с этим ключом. */
+    @Synchronized
+    private fun inOrder(context: Context, key: String, id: Long): Boolean {
+        val sp = seen(context)
+        if (id < sp.getLong(key, 0)) return false
+        val e = sp.edit().putLong(key, id)
+        if (sp.all.size > SEEN_MAX) {
+            sp.all.entries.sortedBy { it.value as? Long ?: 0 }.take(SEEN_MAX / 2)
+                .forEach { if (it.key != key) e.remove(it.key) }
+        }
+        e.apply()
+        return true
+    }
+
+    /** Свой счётчик для уведомлений без номера: время до секунды у двух сразу совпадает. */
+    private fun nextId(context: Context): Int = synchronized(this) {
+        val sp = context.getSharedPreferences("push", Context.MODE_PRIVATE)
+        val n = (sp.getInt("next", 0) + 1) % 1_000_000
+        sp.edit().putInt("next", n).apply()
+        -1 - n
     }
 
     fun show(context: Context, data: Map<String, String>) {
         val kind = data["kind"] ?: "alert"          // без вида — считаем тревогой
         val prefs = Prefs(context)
         if (!prefs.linked) return
+        arrived.value++
         Widget.afterPush(context, kind)   // виджет — и для уведомлений, скрытых фильтром
-        if (prefs.onlyAlerts && kind !in ALERT_KINDS) return
+        val key = data["key"].orEmpty()
+        val num = data["id"]?.toLongOrNull()
+        if (key.isNotBlank() && num != null && !inOrder(context, key, num)) return
+        if (!prefs.pushOn || (kind in prefs.kindsOff && data["test"] != "1")) {
+            // відбої выключены, а тревога в шторке уже закончилась — просто убираем её
+            if (key.isNotBlank()) context.getSystemService(NotificationManager::class.java).cancel(key, 0)
+            return
+        }
         if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) return
         val title = data["title"].orEmpty().ifBlank { context.getString(R.string.app_name) }
         val body = data["body"].orEmpty()
-        val id = data["id"]?.toIntOrNull() ?: (System.currentTimeMillis() / 1000).toInt()
+        val id = num?.toInt() ?: nextId(context)
         val open = PendingIntent.getActivity(
             context, id,
             Intent(context, MainActivity::class.java)
@@ -115,7 +166,6 @@ object Push {
                 .putExtra(EXTRA_KIND, kind),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val key = data["key"].orEmpty()
         val n = NotificationCompat.Builder(context, channelOf(kind))
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
@@ -124,7 +174,7 @@ object Push {
             .setContentIntent(open)
             .setAutoCancel(true)
             .setSilent(data["silent"] == "1")
-            .setWhen(System.currentTimeMillis())
+            .setWhen(data["ts"]?.toLongOrNull()?.times(1000) ?: System.currentTimeMillis())
             .setShowWhen(true)
             .build()
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -139,8 +189,14 @@ class PushService : FirebaseMessagingService() {
     }
 
     override fun onNewToken(token: String) {
-        val prefs = Prefs(this)
-        if (!prefs.linked) return
-        Push.scope.launch { runCatching { Api(prefs.url, prefs.token).setFcm(token) } }
+        val app = applicationContext
+        if (!Prefs(app).linked) return
+        Push.scope.launch {
+            // нет связи — повторим; не вышло и так — токен уйдёт боту при открытии приложения
+            for (wait in listOf(0L, 5_000L, 20_000L)) {
+                delay(wait)
+                if (runCatching { Push.sync(app) }.isSuccess) break
+            }
+        }
     }
 }

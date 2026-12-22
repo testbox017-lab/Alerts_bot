@@ -1,6 +1,8 @@
 package ua.alertsvitlo.app
 
 import android.content.Context
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.net.URLDecoder
 
 /** Адрес бота и токен устройства. Хранятся только в приложении (MODE_PRIVATE, без бэкапа). */
 class Prefs(context: Context) {
@@ -14,20 +16,45 @@ class Prefs(context: Context) {
         get() = sp.getString("token", "") ?: ""
         set(v) = sp.edit().putString("token", v).apply()
 
+    /** Имя телефона в боте (/app list) — для подсказки «/app revoke <имя>». */
+    var device: String
+        get() = sp.getString("device", "") ?: ""
+        set(v) = sp.edit().putString("device", v).apply()
+
     /** Подтверждать изменения настроек отпечатком / PIN (по умолчанию да). */
     var confirmBio: Boolean
         get() = sp.getBoolean("bio", true)
         set(v) = sp.edit().putBoolean("bio", v).apply()
 
-    /** Показывать push только о тревогах и отбоях. */
-    var onlyAlerts: Boolean
-        get() = sp.getBoolean("only_alerts", false)
-        set(v) = sp.edit().putBoolean("only_alerts", v).apply()
+    /** Получать push. Выключено — бот на этот телефон их не шлёт. */
+    var pushOn: Boolean
+        get() = sp.getBoolean("push_on", true)
+        set(v) = sp.edit().putBoolean("push_on", v).apply()
+
+    /** Виды сообщений, уведомления о которых не показывать. До v1.0.13 был один
+     *  переключатель «только тревоги и отбои» — его выбор сохраняется. */
+    var kindsOff: Set<String>
+        get() = sp.getStringSet("kinds_off", null)?.toSet()
+            ?: if (sp.getBoolean("only_alerts", false)) setOf("power", "schedule", "report", "action") else emptySet()
+        set(v) = sp.edit().putStringSet("kinds_off", v).apply()
+
+    /** Когда последний раз сами проверяли новую версию (не чаще раза в сутки). */
+    var updateCheckAt: Long
+        get() = sp.getLong("upd_at", 0)
+        set(v) = sp.edit().putLong("upd_at", v).apply()
+
+    /** Почему открыт экран подключения: Session.LOST_* или пусто. */
+    var lost: String
+        get() = sp.getString("lost", "") ?: ""
+        set(v) = sp.edit().putString("lost", v).apply()
 
     val linked: Boolean get() = url.isNotBlank() && token.isNotBlank()
 
-    /** Отключить телефон: адрес и токен забываем, настройку подтверждения оставляем. */
-    fun clear() = sp.edit().remove("url").remove("token").apply()
+    fun link(url: String, token: String) =
+        sp.edit().putString("url", url).putString("token", token).remove("device").remove("lost").apply()
+
+    /** Отключить телефон: токен забываем; адрес (подставится при подключении) и настройки остаются. */
+    fun unlink(why: String) = sp.edit().remove("token").putString("lost", why).apply()
 }
 
 /**
@@ -36,22 +63,26 @@ class Prefs(context: Context) {
  */
 data class LinkInfo(val token: String, val url: String?)
 
-fun parseLink(raw: String): LinkInfo? {
+fun parseLink(raw: String, funnel: Boolean = BuildConfig.FUNNEL): LinkInfo? {
     // из буфера может прийти и весь текст сообщения бота — берём из него саму ссылку
-    val found = Regex("""alertsvitlo://link\?\S+""").find(raw)?.value ?: raw.trim()
-    val uri = android.net.Uri.parse(found)
-    if (uri.scheme != "alertsvitlo" || uri.host != "link") return null
-    val token = uri.getQueryParameter("t")?.takeIf { it.isNotBlank() } ?: return null
-    val url = uri.getQueryParameter(if (BuildConfig.FUNNEL) "f" else "u")
-    return LinkInfo(token, url?.takeIf { it.isNotBlank() }?.let(::normUrl))
+    val query = Regex("""alertsvitlo://link/?\?(\S+)""").find(raw)?.groupValues?.get(1) ?: return null
+    val q = query.split("&").associate { p ->
+        p.substringBefore("=") to
+            runCatching { URLDecoder.decode(p.substringAfter("=", ""), "UTF-8") }.getOrDefault("")
+    }
+    val token = q["t"]?.takeIf { it.isNotBlank() } ?: return null
+    return LinkInfo(token, q[if (funnel) "f" else "u"]?.takeIf { it.isNotBlank() }?.let { normUrl(it, funnel) })
 }
 
 /**
  * «100.64.0.1:8081» → «http://100.64.0.1:8081», без «/» в конце.
  * В сборке Funnel по умолчанию https:// (http там запрещён).
  */
-fun normUrl(s: String): String {
+fun normUrl(s: String, funnel: Boolean = BuildConfig.FUNNEL): String {
     val t = s.trim().trimEnd('/')
     if (t.startsWith("http://") || t.startsWith("https://")) return t
-    return (if (BuildConfig.FUNNEL) "https://" else "http://") + t
+    return (if (funnel) "https://" else "http://") + t
 }
+
+/** Адрес, вписанный руками: порт больше 65535 или пробел в имени иначе закрывали бы приложение. */
+fun goodUrl(url: String): Boolean = url.toHttpUrlOrNull() != null
