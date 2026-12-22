@@ -109,7 +109,21 @@ def silent_now(sub: Sub | None, text: str) -> bool:
     return bool(sub and digest.in_quiet(sub.quiet, datetime.now(TZ)))
 
 
+def feed(chat_id: int, text: str):
+    """Копия рассылки в приложение (лента и push). Вызывается до отправки в Telegram: сбой или
+    задержка Telegram не должны задерживать тревогу на телефоне."""
+    if chat_id in app_chats:
+        app_feed(chat_id, text, kind=getattr(text, "kind", None), key=getattr(text, "key", None),
+                 silent=silent_now(db.get(chat_id), text))
+
+
 async def send(chat_id: int, text: str):
+    feed(chat_id, text)
+    await send_tg(chat_id, text)
+
+
+async def send_tg(chat_id: int, text: str):
+    """Только в Telegram; копию в приложение перед этим отправляет feed()."""
     sub = db.get(chat_id)
     silent = silent_now(sub, text)
     kb_menu = menu(sub.lang if sub else None)
@@ -117,8 +131,6 @@ async def send(chat_id: int, text: str):
         chat_id = await _send_part(chat_id, part, silent, kb_menu)
         if chat_id is None:
             return
-    app_feed(chat_id, text, kind=getattr(text, "kind", None), key=getattr(text, "key", None),
-             silent=silent)
 
 
 # чаты, к которым привязано Android-приложение (/app add): им сообщения бота копируются
@@ -151,10 +163,24 @@ def app_feed(chat_id: int, text: str, kind: str | None = None, key: str | None =
 
 
 async def push_out(chat_id: int, data: dict[str, str]):
-    for dev_id, token in db.app_push_targets(chat_id):
-        if await fcm.send(http, token, data) == "gone":
+    # телефоны независимо: повторы для одного не задерживают остальные
+    await asyncio.gather(*(push_one(dev_id, token, data) for dev_id, token in db.app_push_targets(chat_id)))
+
+
+async def push_one(dev_id: int, token: str, data: dict[str, str]):
+    """Push на один телефон. Временный сбой ("retry") — повторы через push.RETRY_DELAYS секунд;
+    порядок «тревога → відбій» при этом хранит само приложение (по номеру сообщения)."""
+    for delay in (*push.RETRY_DELAYS, None):
+        res = await fcm.send(http, token, data)
+        if res == "gone":
             log.info("push: токен телефона %s больше не действует, забываем", dev_id)
             db.app_fcm(dev_id, None)
+        if res != "retry":
+            return
+        if delay is None:
+            log.warning("push: сообщение %s на телефон %s не ушло, попытки кончились", data.get("id"), dev_id)
+            return
+        await asyncio.sleep(delay)
 
 
 async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | None:
@@ -192,12 +218,16 @@ async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | No
 
 
 async def send_many(items: list[tuple[int, str]]):
-    await sender.broadcast(items, send, config.SEND_CONCURRENCY)
+    for chat_id, text in items:      # сначала всем телефонам, потом очередь Telegram
+        feed(chat_id, text)
+    await sender.broadcast(items, send_tg, config.SEND_CONCURRENCY)
 
 
 async def _send_alerts(items: list[tuple[int, str]]):
+    for chat_id, text in items:      # до блокировки: прошлая пачка могла застрять в Telegram
+        feed(chat_id, text)
     async with _alerts_lock:
-        await send_many(items)
+        await sender.broadcast(items, send_tg, config.SEND_CONCURRENCY)
 
 
 def _menu(lang: str) -> ReplyKeyboardMarkup:
@@ -2121,12 +2151,11 @@ async def send_test(chat_id: int, topic: int | None):
     """Через TEST_DELAY с — сообщение со звуком (как начало тревоги, даже в тихие часы)."""
     await asyncio.sleep(TEST_DELAY)
     text = test_text(db.get(chat_id), datetime.now(TZ))
+    app_feed(chat_id, text, kind="alert", test=True)   # и push в приложение — как тревога (громкий канал)
     try:
         await bot.send_message(chat_id, text, message_thread_id=topic, disable_notification=False)
     except Exception as e:  # noqa: BLE001
         log.warning("test notification to %s: %s", chat_id, e)
-        return
-    app_feed(chat_id, text, kind="alert", test=True)   # и push в приложение — как тревога (громкий канал)
 
 
 def start_test(chat_id: int, topic: int | None):

@@ -19,7 +19,9 @@ log = logging.getLogger("bot.push")
 
 SCOPE = "https://www.googleapis.com/auth/firebase.messaging"
 API = "https://fcm.googleapis.com/v1/projects/{project}/messages:send"
-HIGH_KINDS = {"alert", "clear"}     # тревоги и відбої — высокий приоритет (будят телефон в Doze)
+# высокий приоритет (будит телефон в Doze): тревоги, відбої и напоминания о свете — они привязаны ко времени
+HIGH_KINDS = {"alert", "clear", "power"}
+RETRY_DELAYS = (2, 5, 15, 30, 60)   # паузы (с) между повторами, если Google или сеть временно недоступны
 TITLE_MAX = 100
 DATA_MAX = 3800     # байт на весь data (ключи и значения): больше 4096 FCM отклоняет сообщение
 
@@ -70,6 +72,14 @@ def make_jwt(key: dict, now: float) -> str:
     return f"{head}.{claims}.{_b64(sig)}"
 
 
+class Temporary(Exception):
+    """Google временно не отвечает (5xx, 429) — стоит повторить."""
+
+
+def is_temporary(status: int) -> bool:
+    return status == 429 or status >= 500
+
+
 class FCM:
     def __init__(self, key: dict, api: str = API):
         self.key = key
@@ -90,6 +100,8 @@ class FCM:
         form = {"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
                 "assertion": make_jwt(self.key, now)}
         async with http.post(self.token_uri, data=form, timeout=aiohttp.ClientTimeout(total=20)) as r:
+            if is_temporary(r.status):
+                raise Temporary(f"токен Google: HTTP {r.status}")
             body = await r.json(content_type=None)
             if r.status != 200 or "access_token" not in body:
                 raise RuntimeError(f"токен Google: HTTP {r.status} {body.get('error', '')}")
@@ -97,7 +109,8 @@ class FCM:
         return self._token[0]
 
     async def send(self, http: aiohttp.ClientSession, device_token: str, data: dict[str, str]) -> str:
-        """-> "ok", "gone" (токен телефона больше не действует — забыть) или "error"."""
+        """Одна попытка -> "ok", "gone" (токен телефона больше не действует — забыть),
+        "retry" (сеть или Google временно не отвечают — повторить) или "error"."""
         try:
             bearer = await self.access_token(http)
             msg = {"message": {"token": device_token, "data": data, "android": {
@@ -112,7 +125,10 @@ class FCM:
                 if r.status == 404 or "UNREGISTERED" in text:
                     return "gone"
                 log.warning("push: HTTP %s %s", r.status, text[:200])
-                return "error"
-        except Exception as e:  # noqa: BLE001 — сеть, ключ; ленту и Telegram это не трогает
+                return "retry" if r.status == 401 or is_temporary(r.status) else "error"
+        except (aiohttp.ClientError, TimeoutError, Temporary) as e:
+            log.warning("push: %s", e or type(e).__name__)
+            return "retry"
+        except Exception as e:  # noqa: BLE001 — ключ, ключ; ленту и Telegram это не трогает
             log.warning("push: %s", e)
             return "error"
