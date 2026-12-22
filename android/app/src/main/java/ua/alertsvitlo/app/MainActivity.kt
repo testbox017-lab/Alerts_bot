@@ -20,29 +20,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -56,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -68,7 +64,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
@@ -272,18 +267,18 @@ fun LinkScreen(prefs: Prefs, change: Int, incoming: MutableState<String?>) {
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            },
-        ) { Text(stringResource(R.string.link_gallery)) }
-        OutlinedButton(
-            enabled = !busy,
-            modifier = Modifier.fillMaxWidth(),
-            onClick = {
                 val clip = ctx.getSystemService(android.content.ClipboardManager::class.java).primaryClip
                 val text = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(ctx)?.toString()
                 if (text.isNullOrBlank()) status = clipEmpty else connect(text)
             },
         ) { Text(stringResource(R.string.link_paste)) }
+        OutlinedButton(
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+        ) { Text(stringResource(R.string.link_gallery)) }
         OutlinedTextField(
             value = url, onValueChange = { url = it }, singleLine = true,
             label = { Text(stringResource(R.string.link_url_hint)) }, modifier = Modifier.fillMaxWidth(),
@@ -313,22 +308,10 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
 
     // Новая версия: сами проверяем раз в сутки и только при открытом приложении, показываем карточкой.
     var newVersion by rememberSaveable { mutableStateOf<String?>(null) }
-    val updateNow = remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     LifecycleResumeEffect(Unit) {
-        val now = System.currentTimeMillis()
-        val job = if (now - prefs.updateCheckAt in 0..DAY_MS) null else scope.launch {
-            try {
-                val found = Updater.check(BuildConfig.VERSION_NAME)
-                if (found !is Updater.Check.Building) prefs.updateCheckAt = now
-                newVersion = (found as? Updater.Check.Found)?.version
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                // нет связи с GitHub — проверим при следующем открытии
-            }
-        }
-        onPauseOrDispose { job?.cancel() }
+        val job = scope.launch { AppUpdate.daily(app)?.let { newVersion = it } }
+        onPauseOrDispose { job.cancel() }
     }
 
     // Разрешение на уведомления и токен Firebase для бота — при каждом запуске (токен мог смениться).
@@ -340,41 +323,13 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
     // Нажали на push — открываем его экран: тревоги/відбій → «Тривоги», свет/график → «Світло», остальное → лента.
     val opened = pushText.value
     var askExit by remember { mutableStateOf(false) }
-    var askLogout by remember { mutableStateOf(false) }
-    if (askExit) {
-        // «Закрити» — только убрать приложение с экрана (push приходят дальше);
-        // «Вийти з акаунта» — отвязать телефон от бота, нужен новый QR
-        AlertDialog(
-            onDismissRequest = { askExit = false },
-            title = { Text(stringResource(R.string.exit_title)) },
-            text = {
-                Column {
-                    TextButton(modifier = Modifier.fillMaxWidth(), onClick = { askExit = false; activity?.finishAndRemoveTask() }) {
-                        Text(stringResource(R.string.exit_close))
-                    }
-                    TextButton(modifier = Modifier.fillMaxWidth(), onClick = { askExit = false; askLogout = true }) {
-                        Text(stringResource(R.string.exit_logout))
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { askExit = false }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
-    if (askLogout) {
-        AlertDialog(
-            onDismissRequest = { askLogout = false },
-            text = { Text(stringResource(R.string.unlink_confirm)) },
-            confirmButton = { TextButton(onClick = { askLogout = false; onUnlink() }) { Text(stringResource(R.string.yes)) } },
-            dismissButton = { TextButton(onClick = { askLogout = false }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
+    if (askExit) ExitDialog(onClose = { askExit = false }, onLogout = { askExit = false; onUnlink() })
     LaunchedEffect(opened) { if (opened != null) { tab = tabFor(opened.kind); reload++ } }
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(tab.label)) },
                 actions = {
-                    TextButton(onClick = { reload++ }) { Text(stringResource(R.string.refresh)) }
                     TextButton(onClick = { askExit = true }) { Text(stringResource(R.string.exit)) }
                 },
             )
@@ -394,22 +349,18 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize()) {
             newVersion?.let { v ->
-                Card(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                    Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 8.dp)) {
-                        Text(stringResource(R.string.update_card, v))
-                        Row {
-                            TextButton(onClick = { newVersion = null; tab = Tab.More; updateNow.value = true }) {
-                                Text(stringResource(R.string.update_card_yes))
-                            }
-                            TextButton(onClick = { newVersion = null }) { Text(stringResource(R.string.update_card_later)) }
-                        }
-                    }
-                }
+                UpdateBanner(v, onOpen = { newVersion = null; tab = Tab.More }, onClose = { newVersion = null })
             }
             opened?.let { o ->
                 // текст уведомления — карточкой над экраном, ✕ убирает
-                Card(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp)) {
-                    Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.Top) {
+                Card(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (o.kind == "alert") MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.secondaryContainer
+                    ),
+                ) {
+                    Row(Modifier.padding(start = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.Top) {
                         Column(Modifier.weight(1f).heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
                             Text(stringResource(R.string.push_title), style = MaterialTheme.typography.labelMedium)
                             SelectionContainer { Text(o.text) }
@@ -425,7 +376,7 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
                 Tab.Power -> PowerTab(api, reload)
                 Tab.Map -> MapTab(api, reload)
                 Tab.Feed -> FeedTab(api, reload)
-                Tab.More -> MoreTab(api, prefs, reload, updateNow, onUnlink)
+                Tab.More -> MoreTab(api, prefs, reload) { askExit = true }
             }
             }
         }
@@ -446,10 +397,11 @@ private fun tabFor(kind: String): Tab = when (kind) {
 }
 
 /** Данные экрана: последние удачные (data), ошибка последней загрузки и время данных. */
-data class Load<T>(val data: T? = null, val error: Throwable? = null, val at: Long = 0, val tried: Long = 0, val busy: Boolean = true)
+data class Load<T>(val data: T? = null, val error: Throwable? = null, val at: Long = 0, val tried: Long = 0, val busy: Boolean = true,
+    val refresh: () -> Unit = {})
 
 /**
- * Загружает данные при открытии экрана и по кнопке «Оновити»; live — ещё и по приходу push и при
+ * Загружает данные при открытии экрана и жестом вниз; live — ещё и по приходу push и при
  * возврате в приложение, если им больше минуты. Пока грузится новое или связи нет — остаётся старое.
  */
 @Composable
@@ -468,18 +420,17 @@ fun <T> rememberLoad(key: Any, reload: Int, live: Boolean = true, load: suspend 
         state = try {
             val d = load()
             val now = System.currentTimeMillis()
-            Load(d, null, now, now, false)
+            state.copy(data = d, error = null, at = now, tried = now, busy = false)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             state.copy(error = e, tried = System.currentTimeMillis(), busy = false)
         }
     }
-    return state
+    return state.copy(refresh = { again++ })
 }
 
 private const val STALE_MS = 60_000L
-private const val DAY_MS = 24 * 60 * 60 * 1000L
 
 /** «оновлено 15:06» и, если обновить не вышло, почему. */
 @Composable
@@ -500,12 +451,20 @@ fun LoadLine(s: Load<*>, modifier: Modifier = Modifier) {
 @Composable
 fun <T : Any> Loader(key: Any, reload: Int = 0, live: Boolean = true, load: suspend () -> T, content: @Composable (T) -> Unit) {
     val s = rememberLoad(key, reload, live, load)
-    Column(Modifier.fillMaxSize()) {
-        LoadLine(s, Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp))
-        val d = s.data
-        if (d != null) Box(Modifier.weight(1f).fillMaxWidth()) { content(d) }
-        else if (s.busy) Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    val body = @Composable {
+        Column(Modifier.fillMaxSize()) {
+            LoadLine(s, Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp))
+            val d = s.data
+            if (d != null) Box(Modifier.weight(1f).fillMaxWidth()) { content(d) }
+            // прокрутка — чтобы жест «потянуть вниз» работал и на пустом экране
+            else Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
+                if (s.busy) Text(stringResource(R.string.widget_loading))
+            }
+        }
     }
+    // без live на экране черновик правок — перечитывать его жестом нельзя
+    if (live) PullToRefreshBox(isRefreshing = s.busy, onRefresh = s.refresh, modifier = Modifier.fillMaxSize()) { body() }
+    else body()
 }
 
 fun errText(ctx: android.content.Context, e: Throwable): String = when (e) {
@@ -524,8 +483,8 @@ fun errText(ctx: android.content.Context, e: Throwable): String = when (e) {
 @Composable
 fun Page(content: @Composable () -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) { content() }
 }
 
@@ -614,7 +573,7 @@ fun PowerTab(api: Api, reload: Int) {
 fun MapTab(api: Api, reload: Int) {
     var day by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !day, onClick = { day = false }, label = { Text(stringResource(R.string.map_now)) })
             FilterChip(selected = day, onClick = { day = true }, label = { Text(stringResource(R.string.map_24)) })
         }
@@ -624,7 +583,7 @@ fun MapTab(api: Api, reload: Int) {
         }) { bmp ->
             Image(
                 bmp.asImageBitmap(), contentDescription = stringResource(R.string.tab_map),
-                modifier = Modifier.fillMaxWidth().padding(8.dp), contentScale = ContentScale.FillWidth,
+                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(8.dp), contentScale = ContentScale.FillWidth,
             )
         }
     }
@@ -650,7 +609,7 @@ fun FeedTab(api: Api, reload: Int) {
                 state = state,
                 modifier = Modifier.fillMaxSize(),
                 reverseLayout = true,
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
             ) {
                 items(list, key = { it.optLong("id") }) { m ->
@@ -663,205 +622,179 @@ fun FeedTab(api: Api, reload: Int) {
     }
 }
 
+/** «🚪 Вихід»: закрыть приложение (push приходят дальше) или отключить телефон от бота. */
 @Composable
-fun MoreTab(api: Api, prefs: Prefs, reload: Int, updateNow: MutableState<Boolean>, onUnlink: () -> Unit) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var updStatus by remember { mutableStateOf<String?>(null) }
-    var found by remember { mutableStateOf<Updater.Check.Found?>(null) }
-    var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }   // скачано / всего байт
-    var updating by remember { mutableStateOf(false) }
-    var askUnlink by remember { mutableStateOf(false) }
+fun ExitDialog(onClose: () -> Unit, onLogout: () -> Unit) {
+    val activity = LocalActivity.current
+    var sure by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(stringResource(if (sure) R.string.logout_title else R.string.exit_title)) },
+        text = { Text(stringResource(if (sure) R.string.logout_text else R.string.exit_text)) },
+        confirmButton = {
+            if (sure) TextButton(onClick = onLogout) { Text(stringResource(R.string.logout_yes)) }
+            else TextButton(onClick = { onClose(); activity?.finishAndRemoveTask() }) { Text(stringResource(R.string.exit_close)) }
+        },
+        dismissButton = {
+            if (sure) TextButton(onClick = onClose) { Text(stringResource(R.string.cancel)) }
+            else TextButton(onClick = { sure = true }) { Text(stringResource(R.string.exit_logout)) }
+        },
+    )
+}
+
+/**
+ * «⚙️ Ще». Порядок разделов единый для приложений всех ботов (образец — «Монитор»): разделы бота,
+ * подключение, push, отпечаток, язык, обновление приложения, выход.
+ */
+@Composable
+fun MoreTab(api: Api, prefs: Prefs, reload: Int, onExit: () -> Unit) {
     var editing by rememberSaveable { mutableStateOf(false) }
+    var editResult by remember { mutableStateOf<String?>(null) }
     var saved by remember { mutableIntStateOf(0) }
-    var bio by remember { mutableStateOf(prefs.confirmBio) }
-    var pushOn by remember { mutableStateOf(prefs.pushOn) }
-    var kindsOff by remember { mutableStateOf(prefs.kindsOff) }
-    val updatesAt = remember { BringIntoViewRequester() }
     var askLang by remember { mutableStateOf(false) }
 
     BackHandler(enabled = editing) { editing = false }
     if (editing) {
         EditSettings(api, prefs) { msg ->
             editing = false
-            updStatus = msg
+            editResult = msg
             saved++
         }
         return
     }
 
-    fun checkUpdates() {
-        updStatus = ctx.getString(R.string.update_checking)
-        progress = null
-        scope.launch {
-            updStatus = try {
-                when (val c = Updater.check(BuildConfig.VERSION_NAME)) {
-                    Updater.Check.UpToDate -> ctx.getString(R.string.update_none)
-                    Updater.Check.Building -> ctx.getString(R.string.update_building)
-                    is Updater.Check.Found -> { found = c; null }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                ctx.getString(R.string.update_failed, e.message ?: e.javaClass.simpleName)
-            }
-        }
-    }
-
     // Из бота — только верхняя часть; уведомления, язык и обновление работают и без связи.
     val s = rememberLoad("more/$saved", reload) { api.me() to api.settings() }
     val me = s.data?.first
-    // кнопка «Оновити» на карточке о новой версии: сразу проверяем и показываем этот раздел
-    // (прокрутка — когда верх экрана загрузился, иначе он сдвинет раздел вниз)
-    LaunchedEffect(updateNow.value) { if (updateNow.value) checkUpdates() }
-    LaunchedEffect(updateNow.value, s.busy) {
-        if (!updateNow.value || s.busy) return@LaunchedEffect
-        withFrameNanos { }          // до первого кадра прокручивать ещё нечего
-        updatesAt.bringIntoView()
-        updateNow.value = false
-    }
+    val full = me?.optString("level") == "full"
     LaunchedEffect(me) { me?.let { prefs.device = it.optString("device") } }
-    Page {
-        LoadLine(s)
-        if (me == null) {
-            if (s.busy) CircularProgressIndicator()
-        } else {
-            val chat = me.optJSONObject("chat")
-            Text(stringResource(R.string.device, me.optString("device"), chat?.str("title") ?: chat?.optString("id") ?: ""))
-            TextCard(stringResource(R.string.settings_title), s.data.second.optString("text"))
-            if (me.optString("level") == "full") {
-                Button(modifier = Modifier.fillMaxWidth(), onClick = { updStatus = null; editing = true }) {
+    PullToRefreshBox(isRefreshing = s.busy, onRefresh = s.refresh, modifier = Modifier.fillMaxSize()) {
+        Page {
+            LoadLine(s)
+            s.data?.let { (_, settings) ->
+                TextCard(stringResource(R.string.settings_title), settings.optString("text"))
+                if (full) OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { editResult = null; editing = true }) {
                     Text(stringResource(R.string.edit_settings))
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.bio_toggle), Modifier.weight(1f))
-                    Switch(checked = bio, onCheckedChange = { on ->
-                        scope.launch {
-                            // выключить защиту может только тот, кто её пройдёт
-                            if (on || !Auth.available(ctx) ||
-                                Auth.confirm(ctx, ctx.getString(R.string.bio_off), ctx.getString(R.string.bio_toggle))
-                            ) {
-                                bio = on
-                                prefs.confirmBio = on
-                            }
-                        }
-                    })
-                }
-            } else {
-                Text(stringResource(R.string.edit_readonly, me.optString("device")), style = MaterialTheme.typography.bodySmall)
+                editResult?.let { Text(it) }
             }
-        }
-        HorizontalDivider()
-        Text(stringResource(R.string.notif_title), style = MaterialTheme.typography.titleMedium)
-        val permOk = ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        val pushState = when {
-            !Push.built -> R.string.push_off_build
-            !pushOn -> R.string.push_off_user
-            !permOk -> R.string.push_no_perm
-            me == null -> null
-            !me.optBoolean("push") -> R.string.push_off_server
-            else -> R.string.push_on
-        }
-        pushState?.let { Text(stringResource(it), style = MaterialTheme.typography.bodySmall) }
-        SwitchRow(stringResource(R.string.push_master), pushOn) {
-            pushOn = it
-            prefs.pushOn = it
-            // нет связи — бот узнает при следующем открытии, а на телефоне выбор действует сразу
-            Push.scope.launch { runCatching { Push.sync(ctx.applicationContext) } }
-        }
-        if (pushOn) {
-            Push.kinds.forEach { (kind, name) ->
-                SwitchRow(stringResource(name), kind !in kindsOff) { on ->
-                    kindsOff = if (on) kindsOff - kind else kindsOff + kind
-                    prefs.kindsOff = kindsOff
-                }
-            }
-        }
-        // системные настройки уведомлений приложения: звук и важность каждого вида
-        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-            ctx.startActivity(
-                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-            )
-        }) {
-            Text(stringResource(R.string.notif_settings))
-        }
-        HorizontalDivider()
-        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askLang = true }) {
-            Text(stringResource(R.string.lang_button))
-        }
-        Column(Modifier.bringIntoViewRequester(updatesAt), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(modifier = Modifier.fillMaxWidth(), enabled = !updating, onClick = ::checkUpdates) {
-                Text(stringResource(R.string.check_updates))
-            }
-            progress?.let { (done, total) ->
-                if (total > 0) LinearProgressIndicator(progress = { done.toFloat() / total }, modifier = Modifier.fillMaxWidth())
-                else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                Text(
-                    if (total > 0) stringResource(R.string.update_progress, mb(done), mb(total), (done * 100 / total).toInt())
-                    else stringResource(R.string.update_progress_nototal, mb(done)),
-                    style = MaterialTheme.typography.bodySmall,
+            Text(stringResource(R.string.conn_url, prefs.url))
+            if (me != null) {
+                val chat = me.optJSONObject("chat")
+                Text(stringResource(R.string.conn_device, me.optString("device")))
+                Text(stringResource(R.string.conn_chat, chat?.str("title") ?: chat?.optString("id") ?: ""))
+                Text(stringResource(if (full) R.string.conn_full else R.string.conn_read))
+                if (!full) Text(
+                    stringResource(R.string.edit_readonly, me.optString("device")), style = MaterialTheme.typography.bodySmall,
                 )
+                Text(stringResource(R.string.conn_bot, me.optString("version")))
             }
-            updStatus?.let { Text(it) }
+            if (s.error != null) OutlinedButton(onClick = s.refresh) { Text(stringResource(R.string.conn_retry)) }
+            PushSection(prefs, me)
+            if (full) LockSection(prefs)
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askLang = true }) {
+                Text(stringResource(R.string.lang_button))
+            }
+            UpdateCard(ready = !s.busy)
+            Button(modifier = Modifier.fillMaxWidth(), onClick = onExit) { Text(stringResource(R.string.exit)) }
         }
-        OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askUnlink = true }) {
-            Text(stringResource(R.string.unlink))
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(stringResource(R.string.versions, BuildConfig.VERSION_NAME, me?.optString("version") ?: "…"),
-            style = MaterialTheme.typography.bodySmall)
     }
+    if (askLang) LanguageDialog { askLang = false }
+}
 
-    found?.let { f ->
-        AlertDialog(
-            onDismissRequest = { found = null },
-            text = { Text(stringResource(R.string.update_found, BuildConfig.VERSION_NAME, f.version)) },
-            confirmButton = {
-                TextButton(onClick = {
-                    found = null
-                    updating = true
-                    updStatus = ctx.getString(R.string.update_downloading, f.version)
-                    progress = 0L to -1L
-                    scope.launch {
-                        updStatus = try {
-                            val file = Updater.download(ctx, f.apkUrl) { done, total -> progress = done to total }
-                            updStatus = ctx.getString(R.string.update_installing)
-                            if (Updater.install(ctx, file)) ctx.getString(R.string.update_installer_open)
-                            else ctx.getString(R.string.update_allow)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            progress = null
-                            if (e.message == "SHA-256") ctx.getString(R.string.update_bad_file)
-                            else ctx.getString(R.string.update_dl_failed, e.message ?: e.javaClass.simpleName)
-                        } finally {
-                            updating = false
-                        }
-                    }
-                }) { Text(stringResource(R.string.install)) }
-            },
-            dismissButton = { TextButton(onClick = { found = null }) { Text(stringResource(R.string.cancel)) } },
-        )
+/** «🔔 Push-сповіщення»: состояние, включить/выключить, звук, «лише тривоги» и виды. */
+@Composable
+private fun PushSection(prefs: Prefs, me: JSONObject?) {
+    val ctx = LocalContext.current
+    fun permitted() = ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+    fun openSettings() = ctx.startActivity(
+        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+    )
+    var wanted by remember { mutableStateOf(prefs.pushOn) }
+    var permOk by remember { mutableStateOf(permitted()) }
+    var kindsOff by remember { mutableStateOf(prefs.kindsOff) }
+    LifecycleResumeEffect(Unit) {          // разрешение могли поменять в настройках Android
+        permOk = permitted()
+        onPauseOrDispose { }
     }
-    if (askLang) {
-        LanguageDialog { askLang = false }
+    // нет связи — бот узнает при следующем открытии, а на телефоне выбор действует сразу
+    fun set(on: Boolean) {
+        wanted = on
+        prefs.pushOn = on
+        Push.scope.launch { runCatching { Push.sync(ctx.applicationContext) } }
     }
-    if (askUnlink) {
-        AlertDialog(
-            onDismissRequest = { askUnlink = false },
-            text = { Text(stringResource(R.string.unlink_confirm)) },
-            confirmButton = { TextButton(onClick = { askUnlink = false; onUnlink() }) { Text(stringResource(R.string.yes)) } },
-            dismissButton = { TextButton(onClick = { askUnlink = false }) { Text(stringResource(R.string.cancel)) } },
-        )
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permOk = granted
+        // запретили раньше — Android больше не спрашивает, разрешить можно только в настройках
+        if (granted) set(true) else openSettings()
+    }
+    fun setKinds(off: Set<String>) {
+        kindsOff = off
+        prefs.kindsOff = off
+    }
+    val on = wanted && permOk && Push.built
+    val state = when {
+        !Push.built -> R.string.push_off_build
+        !wanted -> R.string.push_off_user
+        !permOk -> R.string.push_no_perm
+        me != null && !me.optBoolean("push") -> R.string.push_off_server
+        else -> R.string.push_on
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.push_section))
+        Text(stringResource(state), style = MaterialTheme.typography.bodySmall)
+        if (!Push.built) return@Column
+        if (!on) {
+            Button(onClick = {
+                if (permOk) set(true) else ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }) { Text(stringResource(R.string.push_enable)) }
+            return@Column
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { set(false) }) { Text(stringResource(R.string.push_disable)) }
+            OutlinedButton(onClick = ::openSettings) { Text(stringResource(R.string.push_sound)) }
+        }
+        val quiet = Push.kinds.map { it.first }.filter { it != "alert" && it != "clear" }.toSet()
+        SwitchRow(stringResource(R.string.push_only), kindsOff == quiet, stringResource(R.string.push_only_hint)) {
+            setKinds(if (it) quiet else emptySet())
+        }
+        Text(stringResource(R.string.push_kinds), style = MaterialTheme.typography.titleSmall)
+        Text(stringResource(R.string.push_kinds_hint), style = MaterialTheme.typography.bodySmall)
+        Push.kinds.forEach { (kind, name) ->
+            SwitchRow("${Push.icon(kind)} ${stringResource(name)}", kind !in kindsOff) {
+                setKinds(if (it) kindsOff - kind else kindsOff + kind)
+            }
+        }
+    }
+}
+
+/** «🔒 Відбиток перед змінами». Выключить защиту может только тот, кто её пройдёт. */
+@Composable
+private fun LockSection(prefs: Prefs) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var bio by remember { mutableStateOf(prefs.confirmBio) }
+    SwitchRow(stringResource(R.string.bio_toggle), bio, stringResource(R.string.bio_hint)) { on ->
+        scope.launch {
+            if (on || !Auth.available(ctx) ||
+                Auth.confirm(ctx, ctx.getString(R.string.bio_off), ctx.getString(R.string.bio_toggle))
+            ) {
+                bio = on
+                prefs.confirmBio = on
+            }
+        }
     }
 }
 
 @Composable
-fun SwitchRow(text: String, on: Boolean, onChange: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f))
+fun SwitchRow(text: String, on: Boolean, hint: String? = null, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(text)
+            hint?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
         Switch(checked = on, onCheckedChange = onChange)
     }
 }
@@ -892,6 +825,3 @@ fun LanguageDialog(onDone: () -> Unit) {
         confirmButton = { TextButton(onClick = onDone) { Text(stringResource(R.string.cancel)) } },
     )
 }
-
-/** Байты → «3,4» (МБ, один знак). */
-fun mb(bytes: Long): String = String.format(java.util.Locale.getDefault(), "%.1f", bytes / 1048576.0)

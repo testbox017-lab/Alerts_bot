@@ -38,11 +38,6 @@ class Prefs(context: Context) {
             ?: if (sp.getBoolean("only_alerts", false)) setOf("power", "schedule", "report", "action") else emptySet()
         set(v) = sp.edit().putStringSet("kinds_off", v).apply()
 
-    /** Когда последний раз сами проверяли новую версию (не чаще раза в сутки). */
-    var updateCheckAt: Long
-        get() = sp.getLong("upd_at", 0)
-        set(v) = sp.edit().putLong("upd_at", v).apply()
-
     /** Почему открыт экран подключения: Session.LOST_* или пусто. */
     var lost: String
         get() = sp.getString("lost", "") ?: ""

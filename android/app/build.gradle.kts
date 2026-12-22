@@ -38,8 +38,6 @@ android {
             dimension = "access"
             isDefault = true
             buildConfigField("boolean", "FUNNEL", "false")
-            buildConfigField("String", "RELEASE_PREFIX", "\"app-v\"")
-            buildConfigField("String", "APK_NAME", "\"alerts-svitlo\"")
             buildConfigField("String", "FCM_APP_ID", "\"${prop("fcmAppId")}\"")
             buildConfigField("String", "FCM_API_KEY", "\"${prop("fcmApiKey")}\"")
             // внутри Tailscale трафик шифрует сам Tailscale, адрес без HTTPS
@@ -49,8 +47,6 @@ android {
             dimension = "access"
             applicationIdSuffix = ".funnel"
             buildConfigField("boolean", "FUNNEL", "true")
-            buildConfigField("String", "RELEASE_PREFIX", "\"funnel-v\"")
-            buildConfigField("String", "APK_NAME", "\"alerts-svitlo-funnel\"")
             buildConfigField("String", "FCM_APP_ID", "\"${prop("fcmAppIdFunnel")}\"")
             buildConfigField("String", "FCM_API_KEY", "\"${prop("fcmApiKeyFunnel")}\"")
             // через интернет — только HTTPS
