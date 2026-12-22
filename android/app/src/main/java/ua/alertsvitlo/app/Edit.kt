@@ -101,7 +101,7 @@ fun <T> Choices(options: List<T>, selected: T, label: (T) -> String, onPick: (T)
 @Composable
 fun EditSettings(api: Api, prefs: Prefs, onDone: (String?) -> Unit) {
     // live = false: перечитать настройки посреди правки значило бы стереть черновик
-    Loader("edit", live = false, load = { api.options() to api.settings() }) { (opt, st) ->
+    Loader(api, "edit", live = false, load = { it.options() to it.settings() }) { (opt, st) ->
         Editor(api, prefs, opt, st, onDone)
     }
 }

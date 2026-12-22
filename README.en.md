@@ -142,7 +142,9 @@ token plus the same link as copyable text, so a phone can link itself: paste the
 power queues, reminders, summary, quiet hours, muted types; each change confirmed with biometrics/PIN, the result
 is posted to the chat) and `/app read <name>` (view only, default). Group chats:
 admins only. Requests carry `Authorization: Bearer <token>`; endpoints: `/api/v1/me`, `/summary`,
-`/alerts`, `/power`, `/stats`, `/settings`, `/messages`, `/map.png`, `/map24.png`, `/map24/types`, `/map.gif`, `/health` (no token).
+`/alerts`, `/power`, `/stats`, `/settings`, `/messages`, `/map.png`, `/map24.png`, `/map24/types`, `/map.gif`, `/health` (no token). `POST /push/test` sends a test push to the asking phone only: the app shows how many
+seconds it took and what to allow in the battery settings if Android held it back. The app keeps the last data on the phone and
+shows it, with its time, when there is no connection.
 The port is never exposed to the internet: compose binds it to `127.0.0.1:8081:8081` and Tailscale forwards
 tailnet connections to it (`tailscale serve --bg --tcp=8081 tcp://127.0.0.1:8081`, survives reboots;
 Docker bypasses ufw, so ufw rules are not relied on). `API_PUBLIC_URL=http://100.x.y.z:8081`.

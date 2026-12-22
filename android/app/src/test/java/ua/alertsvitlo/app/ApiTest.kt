@@ -12,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.nio.file.Files
 import java.util.concurrent.TimeUnit
 import kotlin.system.measureTimeMillis
 
@@ -66,6 +67,42 @@ class ApiTest {
         answer(401, """{"error":"bad_token"}""")
         assertTrue(errorOf { api().me() } is ApiError.BadToken)
         assertEquals(1, rejected)
+    }
+
+    @Test fun lastAnswersStayOnPhone() {
+        val files = Files.createTempDirectory("offline").toFile()
+        fun bot() = Api(server.url("/").toString().trimEnd('/'), "TOK", Offline(Offline.dir(files), "TOK"))
+        assertTrue(errorOf { bot().saved().summary() } is NotSaved)
+        answer(200, """{"n":1}""")
+        runBlocking { bot().summary() }
+        answer(500, "{}")                               // сбой — на телефоне прежний ответ
+        assertTrue(errorOf { bot().summary() } is ApiError.Server)
+        answer(200, "<html>портал</html>")              // и чужая страница его не портит
+        assertTrue(errorOf { bot().summary() } is ApiError.Network)
+        val asked = server.requestCount
+        val phone = bot().saved()
+        assertEquals(1, runBlocking { phone.summary() }.getInt("n"))
+        assertTrue(System.currentTimeMillis() - phone.savedAt < 60_000)
+        assertTrue(errorOf { phone.saveSettings(JSONObject()) } is NotSaved)
+        assertEquals(asked, server.requestCount)        // без сети
+        answer(200, "{}")
+        runBlocking { bot().saveSettings(JSONObject()) }
+        assertTrue(errorOf { bot().saved().summary() } is NotSaved)     // настройки другие — прежнее забыто
+        files.deleteRecursively()
+    }
+
+    @Test fun pushTestCodes() = runBlocking {
+        answer(200, """{"ok":true}""")
+        assertEquals(200, api().pushTest("id", 30))
+        assertEquals(30, JSONObject(server.takeRequest().body!!.utf8()).getInt("delay"))
+        answer(404, "404: Not Found")
+        assertEquals(404, api().pushTest("id", 0))
+        answer(409, """{"error":"no_push"}""")
+        assertEquals(409, api().pushTest("id", 0))
+        answer(429, """{"error":"too_many_requests"}""")
+        assertEquals(429, api().pushTest("id", 0))
+        drop()
+        assertEquals(0, api().pushTest("id", 0))
     }
 
     @Test fun otherAnswers() {

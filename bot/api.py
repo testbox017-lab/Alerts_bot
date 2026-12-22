@@ -41,6 +41,8 @@ SEEN_EVERY = 60          # last_seen устройства пишем в базу
 FAIL_LIMIT = 20          # неверных токенов с одного адреса за FAIL_WINDOW — дальше 429
 FAIL_WINDOW = 600
 LINK_REPEAT = 60         # столько секунд повтор обмена с того же адреса отдаёт тот же токен
+PROBE_EVERY = 5          # проверка push из приложения — не чаще раза в столько секунд на телефон
+PROBE_DELAY_MAX = 60     # отложенная проверка (успеть заблокировать телефон), с
 PUBLIC_RATE = 120        # запросов в минуту с одного адреса через Funnel — дальше 429
 FUNNEL_HEADER = "Tailscale-Funnel-Request"
 TRACK_MAX = 5000         # сколько адресов помнить для ограничений (защита памяти)
@@ -65,6 +67,7 @@ class Deps:
     queues: Callable[[str], Awaitable[list[str]]] | None = None
     change: Callable[[Sub, dict, str], Awaitable[Sub]] | None = None
     push_on: bool = False            # на сервере задан ключ Firebase
+    push_probe: Callable[[dict, str, int], Awaitable[str]] | None = None   # проверка push: телефон, id, пауза
     version: str = "dev"
     funnel: bool = False             # задан API_FUNNEL_URL: запросы через Funnel разрешены
     funnel_actions: bool = True      # менять настройки можно и телефонам, подключённым через интернет
@@ -77,6 +80,7 @@ DEPS = web.AppKey("deps", Deps)
 FAILS = web.AppKey("fails", dict)
 HITS = web.AppKey("hits", dict)
 RELINK = web.AppKey("relink", dict)
+PROBES = web.AppKey("probes", dict)
 
 
 def _err(status: int, code: str) -> web.Response:
@@ -381,6 +385,30 @@ async def h_fcm(request: web.Request):
     return web.json_response({"ok": True, "push": deps.push_on})
 
 
+async def h_push_test(request: web.Request):
+    """«Проверить push» в приложении: пробный push только на этот телефон (любой уровень доступа).
+    id — метка проверки: телефон по ней считает, за сколько push дошёл; delay — через сколько секунд слать."""
+    deps: Deps = request.app[DEPS]
+    try:
+        body = await request.json()
+        probe, delay = str(body["id"]), int(body.get("delay") or 0)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return _err(400, "bad_json")
+    if not 1 <= len(probe) <= 64 or not 0 <= delay <= PROBE_DELAY_MAX:
+        return _err(400, "bad_value")
+    dev = request["device"]
+    if not deps.push_on or deps.push_probe is None or not dev.get("fcm"):
+        return _err(409, "no_push")
+    probes, now = request.app[PROBES], time.monotonic()
+    if now - probes.get(dev["id"], -PROBE_EVERY) < PROBE_EVERY:
+        return _err(429, "too_many_requests")
+    probes[dev["id"]] = now
+    res = await deps.push_probe(dev, probe, delay)
+    if res == "gone":
+        return _err(409, "no_push")
+    return web.json_response({"ok": True}) if res == "ok" else _err(502, "push_failed")
+
+
 async def h_logout(request: web.Request):
     """«Вийти з акаунта» в приложении: токен телефона больше не действует (как /app revoke)."""
     deps: Deps = request.app[DEPS]
@@ -445,6 +473,7 @@ def make_app(deps: Deps) -> web.Application:
     app[FAILS] = {}
     app[HITS] = {}
     app[RELINK] = {}
+    app[PROBES] = {}
     app.router.add_get("/api/v1/health", h_health)
     app.router.add_get("/api/v1/me", h_me)
     app.router.add_get("/api/v1/summary", h_summary)
@@ -456,6 +485,7 @@ def make_app(deps: Deps) -> web.Application:
     app.router.add_get("/api/v1/options", h_options)
     app.router.add_post("/api/v1/link", h_link)
     app.router.add_post("/api/v1/fcm", h_fcm)
+    app.router.add_post("/api/v1/push/test", h_push_test)
     app.router.add_post("/api/v1/logout", h_logout)
     app.router.add_get("/api/v1/queues", h_queues)
     app.router.add_get("/api/v1/messages", h_messages)

@@ -183,6 +183,28 @@ async def push_one(dev_id: int, token: str, data: dict[str, str]):
         await asyncio.sleep(delay)
 
 
+async def push_probe(dev: dict, probe: str, delay: int) -> str:
+    """«Проверить push» в приложении: пробный push только на этот телефон, без ленты и Telegram.
+    Сразу — одна попытка и её итог; с паузой — отправка в фоне."""
+    sub = db.get(dev["chat_id"])
+    data = push.payload(0, "alert", T(sub.lang if sub else None, "app_test_push"), sub.title if sub else None,
+                        ts=time.time() + delay, test=True)
+    del data["id"]      # не из ленты: номера сообщения у проверки нет
+    data["probe"] = probe
+    if delay:
+        async def later():
+            await asyncio.sleep(delay)
+            await push_one(dev["id"], dev["fcm"], data)
+        t = asyncio.create_task(later())
+        _bg_tasks.add(t)
+        t.add_done_callback(_bg_tasks.discard)
+        return "ok"
+    res = await fcm.send(http, dev["fcm"], data)
+    if res == "gone":
+        db.app_fcm(dev["id"], None)
+    return res
+
+
 async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | None:
     """Одно сообщение с повторами. -> chat_id (мог смениться) или None, если чат
     недоступен и остальные части слать не надо."""
@@ -2414,6 +2436,7 @@ def api_deps() -> api.Deps:
         map_png=map_png, map24_png=map24_png, map_gif=history_gif, map24_types=map24_types,
         power_name=power_name, power_oblast=power_oblast,
         options=app_options, queues=source_queues, change=app_change, push_on=fcm is not None,
+        push_probe=push_probe,
         version=config.BOT_VERSION, funnel=bool(config.API_FUNNEL_URL), linked=app_linked,
         logout=app_logout, funnel_actions=config.API_FUNNEL_ACTIONS,
     )

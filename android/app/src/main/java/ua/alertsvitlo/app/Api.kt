@@ -52,9 +52,26 @@ suspend fun Call.await(): Reply = suspendCancellableCoroutine { cont ->
  * Клиент HTTP API бота (bot/api.py). Менять можно только настройки (POST /settings, уровень full).
  * onRejected — бот сам ответил, что токен больше не действует (/app revoke): см. Session.
  */
-class Api(private val base: String, private val token: String, private val onRejected: () -> Unit = {}) {
+class Api(
+    private val base: String,
+    private val token: String,
+    private val offline: Offline? = null,       // куда складывать последние ответы для показа без связи
+    private val fromPhone: Boolean = false,     // отвечать только из них, без сети
+    private val onRejected: () -> Unit = {},
+) {
+    /** Для saved(): время самого старого из прочитанных ответов. */
+    var savedAt = Long.MAX_VALUE
+        private set
+
+    /** Тот же бот, но ответы — последние сохранённые на телефоне (нет такого — NotSaved). */
+    fun saved() = Api(base, token, offline, fromPhone = true)
 
     private suspend fun bytes(path: String, body: JSONObject? = null, timeout: Long = 20): ByteArray {
+        if (fromPhone) {
+            val r = if (body == null && offline != null) offline.get(path) else throw NotSaved()
+            savedAt = minOf(savedAt, r.at)
+            return r.body
+        }
         val url = (base + path).toHttpUrlOrNull() ?: throw ApiError.BadUrl()
         val req = Request.Builder().url(url).header("Authorization", "Bearer $token")
         // POST сам не повторяется: OkHttp иначе шлёт его ещё раз по другому адресу сервера
@@ -85,11 +102,24 @@ class Api(private val base: String, private val token: String, private val onRej
 
     private suspend fun json(path: String, body: JSONObject? = null, timeout: Long = 20): JSONObject {
         val data = bytes(path, body, timeout)
-        return try {
+        val o = try {
             JSONObject(String(data))
         } catch (_: JSONException) {
             throw ApiError.Network("JSON")      // ответил не бот
         }
+        if (body == null) keep(path, data)
+        return o
+    }
+
+    /** Картинка; чужую страницу вместо неё на телефоне не храним. */
+    private suspend fun image(path: String): ByteArray {
+        val data = bytes(path, timeout = 60)
+        if (data.size > 8 && (data[0] == 0x89.toByte() || data[0] == 'G'.code.toByte())) keep(path, data)
+        return data
+    }
+
+    private suspend fun keep(path: String, data: ByteArray) {
+        if (!fromPhone) offline?.put(path, data)
     }
 
     suspend fun me() = json("/api/v1/me")
@@ -116,12 +146,30 @@ class Api(private val base: String, private val token: String, private val onRej
     suspend fun queues(src: String) =
         json("/api/v1/queues?src=" + java.net.URLEncoder.encode(src, "UTF-8"), timeout = 60)
     suspend fun setFcm(token: String?) = json("/api/v1/fcm", JSONObject().put("token", token ?: JSONObject.NULL))
-    suspend fun saveSettings(changes: JSONObject) = json("/api/v1/settings", changes)
+    suspend fun saveSettings(changes: JSONObject): JSONObject {
+        val r = json("/api/v1/settings", changes)
+        offline?.clear()        // области и очереди теперь другие: прежние ответы не показываем
+        return r
+    }
+
+    /** Пробный push с меткой id только на этот телефон. -> код ответа, 0 — нет связи. */
+    suspend fun pushTest(id: String, delaySec: Int): Int = try {
+        json("/api/v1/push/test", JSONObject().put("id", id).put("delay", delaySec))
+        200
+    } catch (e: ApiError) {
+        when (e) {
+            is ApiError.NotFound -> 404
+            is ApiError.Busy -> 429
+            is ApiError.Server -> e.code
+            is ApiError.Network -> 0
+            else -> 500
+        }
+    }
     suspend fun messages(after: Long = 0, limit: Int = 300) = json("/api/v1/messages?after=$after&limit=$limit")
-    suspend fun map(): ByteArray = bytes("/api/v1/map.png", timeout = 60)
+    suspend fun map(): ByteArray = image("/api/v1/map.png")
     suspend fun map24(type: String? = null): ByteArray =
-        bytes("/api/v1/map24.png" + if (type != null) "?type=$type" else "", timeout = 60)
-    suspend fun mapGif(): ByteArray = bytes("/api/v1/map.gif", timeout = 60)
+        image("/api/v1/map24.png" + if (type != null) "?type=$type" else "")
+    suspend fun mapGif(): ByteArray = image("/api/v1/map.gif")
 
     /** Типы тревог за последние сутки: (id, название). */
     suspend fun map24Types(): List<Pair<String, String>> {
