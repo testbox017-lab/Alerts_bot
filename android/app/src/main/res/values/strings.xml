@@ -123,6 +123,8 @@
     <string name="push_enable">Увімкнути</string>
     <string name="push_disable">Вимкнути</string>
     <string name="push_sound">🔊 Звук за видами</string>
+    <string name="push_retry">🔄 Повторити</string>
+    <string name="push_no_link">⚠️ Немає зв\'язку з ботом: він дізнається про вибір пізніше. На телефоні вибір уже діє.</string>
     <string name="push_only">Лише тривоги</string>
     <string name="push_only_hint">Тривоги й відбої, без світла, графіків, зведень і підсумків дій.</string>
     <string name="push_kinds">Які види показувати на цьому телефоні</string>

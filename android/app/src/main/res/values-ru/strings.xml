@@ -123,6 +123,8 @@
     <string name="push_enable">Включить</string>
     <string name="push_disable">Выключить</string>
     <string name="push_sound">🔊 Звук по видам</string>
+    <string name="push_retry">🔄 Повторить</string>
+    <string name="push_no_link">⚠️ Нет связи с ботом: он узнает о выборе позже. На телефоне выбор уже действует.</string>
     <string name="push_only">Только тревоги</string>
     <string name="push_only_hint">Тревоги и отбои, без света, графиков, сводок и итогов действий.</string>
     <string name="push_kinds">Какие виды показывать на этом телефоне</string>

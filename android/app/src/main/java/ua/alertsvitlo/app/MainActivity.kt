@@ -4,7 +4,6 @@ package ua.alertsvitlo.app
 
 import android.app.LocaleManager
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.BitmapFactory
 import android.os.Bundle
@@ -69,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -80,6 +80,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.time.LocalDate
@@ -690,7 +691,7 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onExit: () -> Unit) {
                 Text(stringResource(R.string.conn_bot, me.optString("version")))
             }
             if (s.error != null) OutlinedButton(onClick = s.refresh) { Text(stringResource(R.string.conn_retry)) }
-            PushSection(prefs, me)
+            PushSection(api, prefs, me)
             if (full) LockSection(prefs)
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askLang = true }) {
                 Text(stringResource(R.string.lang_button))
@@ -704,70 +705,33 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onExit: () -> Unit) {
 
 /** «🔔 Push-сповіщення»: состояние, включить/выключить, звук, «лише тривоги» и виды. */
 @Composable
-private fun PushSection(prefs: Prefs, me: JSONObject?) {
+private fun PushSection(api: Api, prefs: Prefs, me: JSONObject?) {
     val ctx = LocalContext.current
-    fun permitted() = ctx.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
-        PackageManager.PERMISSION_GRANTED
-    fun openSettings() = ctx.startActivity(
-        Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
-    )
-    var wanted by remember { mutableStateOf(prefs.pushOn) }
-    var permOk by remember { mutableStateOf(permitted()) }
-    var kindsOff by remember { mutableStateOf(prefs.kindsOff) }
-    LifecycleResumeEffect(Unit) {          // разрешение могли поменять в настройках Android
-        permOk = permitted()
-        onPauseOrDispose { }
-    }
-    // нет связи — бот узнает при следующем открытии, а на телефоне выбор действует сразу
-    fun set(on: Boolean) {
-        wanted = on
-        prefs.pushOn = on
-        Push.scope.launch { runCatching { Push.sync(ctx.applicationContext) } }
-    }
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        permOk = granted
-        // запретили раньше — Android больше не спрашивает, разрешить можно только в настройках
-        if (granted) set(true) else openSettings()
-    }
-    fun setKinds(off: Set<String>) {
-        kindsOff = off
-        prefs.kindsOff = off
-    }
-    val on = wanted && permOk && Push.built
-    val state = when {
-        !Push.built -> R.string.push_off_build
-        !wanted -> R.string.push_off_user
-        !permOk -> R.string.push_no_perm
-        me != null && !me.optBoolean("push") -> R.string.push_off_server
-        else -> R.string.push_on
-    }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(R.string.push_section))
-        Text(stringResource(state), style = MaterialTheme.typography.bodySmall)
-        if (!Push.built) return@Column
-        if (!on) {
-            Button(onClick = {
-                if (permOk) set(true) else ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-            }) { Text(stringResource(R.string.push_enable)) }
-            return@Column
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { set(false) }) { Text(stringResource(R.string.push_disable)) }
-            OutlinedButton(onClick = ::openSettings) { Text(stringResource(R.string.push_sound)) }
-        }
-        val quiet = Push.kinds.map { it.first }.filter { it != "alert" && it != "clear" }.toSet()
-        SwitchRow(stringResource(R.string.push_only), kindsOff == quiet, stringResource(R.string.push_only_hint)) {
-            setKinds(if (it) quiet else emptySet())
-        }
-        Text(stringResource(R.string.push_kinds), style = MaterialTheme.typography.titleSmall)
-        Text(stringResource(R.string.push_kinds_hint), style = MaterialTheme.typography.bodySmall)
-        Push.kinds.forEach { (kind, name) ->
-            SwitchRow("${Push.icon(kind)} ${stringResource(name)}", kind !in kindsOff) {
-                setKinds(if (it) kindsOff - kind else kindsOff + kind)
+    val res = LocalResources.current
+    fun trouble(m: JSONObject?) =
+        if (m != null && !m.optBoolean("push")) res.getString(R.string.push_off_server) else null
+    PushCard(
+        unavailable = if (Push.built) null else stringResource(R.string.push_off_build),
+        trouble = trouble(me),
+        wanted = prefs.pushOn,
+        onWanted = { prefs.pushOn = it },
+        kinds = Push.kinds.map { (id, name) ->
+            PushKind(id, "${Push.icon(id)} ${stringResource(name)}", alarm = id == "alert" || id == "clear")
+        },
+        off = prefs.kindsOff,
+        onOff = { prefs.kindsOff = it },
+        sync = {
+            try {
+                // не на экране: ушли с вкладки — бот всё равно должен узнать
+                Push.scope.async { Push.sync(ctx.applicationContext) }.await()
+                if (prefs.pushOn) trouble(api.me()) else null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                res.getString(R.string.push_no_link)
             }
-        }
-    }
+        },
+    )
 }
 
 /** «🔒 Відбиток перед змінами». Выключить защиту может только тот, кто её пройдёт. */
