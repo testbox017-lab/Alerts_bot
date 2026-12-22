@@ -38,6 +38,11 @@ class Prefs(context: Context) {
             ?: if (sp.getBoolean("only_alerts", false)) setOf("power", "schedule", "report", "action") else emptySet()
         set(v) = sp.edit().putStringSet("kinds_off", v).apply()
 
+    /** Тревоги — отдельным громким звуком, как будильник: слышно и в «Не беспокоить». */
+    var loud: Boolean
+        get() = sp.getBoolean("loud", false)
+        set(v) = sp.edit().putBoolean("loud", v).apply()
+
     /** Почему открыт экран подключения: Session.LOST_* или пусто. */
     var lost: String
         get() = sp.getString("lost", "") ?: ""

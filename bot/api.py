@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 
 from aiohttp import web
 
-from . import alerts, applink, i18n, power, regions
+from . import alerts, applink, i18n, places, power, regions
 from .config import TZ
 from .db import DB, Sub
 
@@ -66,6 +66,8 @@ class Deps:
     map24_types: Callable[[], list[str]] = list                 # какие типы тревог были за сутки
     queues: Callable[[str], Awaitable[list[str]]] | None = None
     change: Callable[[Sub, dict, str], Awaitable[Sub]] | None = None
+    raions: Callable[[str], Awaitable[list[dict] | None]] | None = None    # районы и громады области
+    svet: Callable[[Sub, dict, str], None] | None = None                   # ручная правка графика (/svet)
     push_on: bool = False            # на сервере задан ключ Firebase
     push_probe: Callable[[dict, str, int], Awaitable[str]] | None = None   # проверка push: телефон, id, пауза
     version: str = "dev"
@@ -227,6 +229,7 @@ def power_queues(deps: Deps, sub: Sub, from_day: str, days: set[str] | None = No
             "queue": q or None,
             "days": {d: [list(x) for x in iv] for d, iv in by_day.items()},
             "manual": sorted(d for d in by_day if main and d in manual_days),
+            "main": main,       # на очереди главной области действуют ручные правки
             # постоянный график для справки (Херсон): когда его применяют, неизвестно
             "reference": bool(src) and regions.is_static(src),
         })
@@ -254,6 +257,8 @@ def settings_data(deps: Deps, sub: Sub) -> dict:
     return {
         "oblasts": sub.oblasts,
         "raion": sub.raion,
+        "raions": places.picked(sub.raion),
+        "raion_typed": places.typed(sub.raion),
         "power": sub.power_queues,
         "remind": sub.remind,
         "remind_up": sub.remind_back,
@@ -309,7 +314,8 @@ async def h_power(request: web.Request):
     which = request.query.get("day", "all")
     days = {"today": {today}, "tomorrow": {(now.date() + timedelta(days=1)).isoformat()}}.get(which)
     return web.json_response({"queues": power_queues(deps, sub, today, days),
-                              "text": deps.schedule_text(sub)})
+                              "text": deps.schedule_text(sub),
+                              "edit": deps.svet is not None and can_edit(deps, request["device"])})
 
 
 async def h_summary(request: web.Request):
@@ -354,6 +360,35 @@ async def h_queues(request: web.Request):
     if deps.queues is None or src not in {p["src"] for p in deps.options(None).get("power", [])}:
         return _err(400, "bad_src")
     return web.json_response({"src": src, "queues": await deps.queues(src)})
+
+
+async def h_raions(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    oblast = request.query.get("oblast", "")
+    if deps.raions is None or oblast not in {o["id"] for o in deps.options(None).get("oblasts", [])}:
+        return _err(400, "bad_oblast")
+    items = await deps.raions(oblast)
+    if items is None:
+        return _err(503, "no_regions")
+    return web.json_response({"oblast": oblast, "raions": items})
+
+
+async def h_svet_post(request: web.Request):
+    """Ручная правка графика на сегодня или завтра; в ответ — график, как GET /power."""
+    deps: Deps = request.app[DEPS]
+    if not can_edit(deps, request["device"]):
+        return _err(403, "read_only")
+    if deps.svet is None:
+        return _err(404, "not_found")
+    try:
+        body = await request.json()
+    except ValueError:
+        return _err(400, "bad_json")
+    try:
+        deps.svet(request["sub"], body, request["device"]["name"])
+    except ValueError as e:
+        return _err(400, str(e))
+    return await h_power(request)
 
 
 async def h_link(request: web.Request):
@@ -488,6 +523,8 @@ def make_app(deps: Deps) -> web.Application:
     app.router.add_post("/api/v1/push/test", h_push_test)
     app.router.add_post("/api/v1/logout", h_logout)
     app.router.add_get("/api/v1/queues", h_queues)
+    app.router.add_get("/api/v1/raions", h_raions)
+    app.router.add_post("/api/v1/svet", h_svet_post)
     app.router.add_get("/api/v1/messages", h_messages)
     app.router.add_get("/api/v1/map.png", h_map)
     app.router.add_get("/api/v1/map24.png", h_map24)

@@ -145,6 +145,18 @@ class Api(
     suspend fun options() = json("/api/v1/options")
     suspend fun queues(src: String) =
         json("/api/v1/queues?src=" + java.net.URLEncoder.encode(src, "UTF-8"), timeout = 60)
+    /** Районы и громады области — для выбора в настройках. */
+    suspend fun raions(oblast: String) =
+        json("/api/v1/raions?oblast=" + java.net.URLEncoder.encode(oblast, "UTF-8"), timeout = 60)
+
+    /** Ручная правка графика на день: список отрезков (пустой — отключений не будет), null — убрать правку. */
+    suspend fun saveSvet(day: java.time.LocalDate, cuts: List<Cut>?): JSONObject {
+        val iv = cuts?.let { list -> org.json.JSONArray(list.map { org.json.JSONArray(listOf(hhmm(it.from), hhmm(it.to))) }) }
+        val r = json("/api/v1/svet", JSONObject().put("day", day.toString()).put("intervals", iv ?: JSONObject.NULL))
+        offline?.clear()        // прежний график на телефоне уже неверен
+        return r
+    }
+
     suspend fun setFcm(token: String?) = json("/api/v1/fcm", JSONObject().put("token", token ?: JSONObject.NULL))
     suspend fun saveSettings(changes: JSONObject): JSONObject {
         val r = json("/api/v1/settings", changes)

@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.net.Uri
 import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import com.google.firebase.FirebaseApp
@@ -38,6 +40,7 @@ class App : Application() {
  * у каждого вида свой канал (звук и важность настраиваются в Android по видам).
  * key — ключ тревоги: відбій с тем же key заменяет уведомление о тревоге.
  * silent=1 — тихие часы чата: без звука. Виды, выключенные в «Ще», не показываются (кроме test=1).
+ * «Громкая тревога» (выключена, пока её не включат в «Ще») — свой канал со звуком будильника.
  * Нажатие открывает экран по виду. В фоне приложение ничего не опрашивает — только принимает push.
  */
 object Push {
@@ -54,6 +57,43 @@ object Push {
     )
     private fun channelOf(kind: String): String =
         CHANNELS.firstOrNull { it.first.first == kind }?.first?.second ?: CH_ALERTS
+
+    /**
+     * Канал громкой тревоги: своя сирена с видом «будильник» — звучит на громкости будильника, даже если
+     * звук уведомлений выключен, и проходит «Не беспокоить», когда там разрешены будильники (так по
+     * умолчанию). Создаётся, только когда её включили: до этого в настройках Android канала нет.
+     */
+    const val CH_LOUD = "alerts_loud"
+
+    fun loudChannel(context: Context) {
+        val ch = NotificationChannel(CH_LOUD, context.getString(R.string.ch_loud), NotificationManager.IMPORTANCE_HIGH)
+        ch.description = context.getString(R.string.loud_hint)
+        // по имени, а не по номеру ресурса: номер в следующей версии приложения может смениться
+        ch.setSound(
+            Uri.parse("android.resource://${context.packageName}/raw/alert_siren"),
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build(),
+        )
+        ch.enableVibration(true)
+        ch.vibrationPattern = longArrayOf(0, 700, 300, 700, 300, 700)
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+    }
+
+    /** Громко — только начало тревоги; отбой, свет и всё в тихие часы — как обычно. */
+    fun isLoud(kind: String, silent: Boolean, on: Boolean): Boolean = on && !silent && channelOf(kind) == CH_ALERTS
+
+    /** «Послушать»: пример громкой тревоги без сервера — проверить её в режиме «Не беспокоить». */
+    fun loudSample(context: Context) {
+        val n = NotificationCompat.Builder(context, CH_LOUD)
+            .setSmallIcon(R.drawable.ic_notify)
+            .setContentTitle(context.getString(R.string.loud_sample))
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setAutoCancel(true)
+            .setTimeoutAfter(30_000)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify("loud_sample", 0, n)
+    }
+
     const val EXTRA_TEXT = "push_text"
     const val EXTRA_KIND = "push_kind"
     private const val SEEN_MAX = 300
@@ -83,6 +123,7 @@ object Push {
         CHANNELS.forEach { (c, importance) ->
             nm.createNotificationChannel(NotificationChannel(c.second, context.getString(c.third), importance))
         }
+        if (Prefs(context).loud) loudChannel(context)     // название — на нынешнем языке
         nm.deleteNotificationChannel(CH_OLD_OTHER)   // до v1.0.5 всё, кроме тревог, шло в один канал
         if (!built || FirebaseApp.getApps(context).isNotEmpty()) return
         FirebaseApp.initializeApp(
@@ -176,7 +217,9 @@ object Push {
                 .putExtra(EXTRA_KIND, kind),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val n = NotificationCompat.Builder(context, channelOf(kind))
+        val loud = isLoud(kind, data["silent"] == "1", prefs.loud)
+        val n = NotificationCompat.Builder(context, if (loud) CH_LOUD else channelOf(kind))
+            .setCategory(if (loud) NotificationCompat.CATEGORY_ALARM else null)
             .setSmallIcon(R.drawable.ic_notify)
             .setContentTitle(title)
             .setContentText(body)
