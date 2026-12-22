@@ -155,8 +155,9 @@ Docker bypasses ufw, so ufw rules are not relied on). `API_PUBLIC_URL=http://100
 The app lives in `android/` (Kotlin + Jetpack Compose, Android 13+): summary, alerts + stats, power
 schedule, map (now / 24 h), bot message feed, chat settings; linking by scanning the `/app add` QR code.
 No background polling. GitHub Actions (`.github/workflows/android.yml`) builds a debug APK on PRs; after a
-merge to `main` touching `android/` it signs a release APK and publishes release `app-vX.Y.Z` (next patch
-after the last tag; a manual `app-vX.Y.Z` tag works too). Signing secrets: `ANDROID_KEYSTORE_BASE64`,
+merge to `main` touching `android/` it signs a release APK and publishes release `app-vX.Y.Z` plus the
+Funnel build `funnel-vX.Y.Z` with the same number (`.github/scripts/app-version.sh`: small updates bump the last
+digit, for a big one raise `X.Y` in `android/version.txt` in the same PR; a manual `app-vX.Y.Z` tag works too). Signing secrets: `ANDROID_KEYSTORE_BASE64`,
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (without them the release is
 skipped). The app updates itself via the "🔄 Check for updates" button.
 Push (FCM, data-only): every bot message to a linked chat is also pushed to its phones (alerts/all-clears on a

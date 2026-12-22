@@ -1,17 +1,18 @@
 # Сборка Android-приложения (папка android/), две сборки из одного кода:
 # основное (tailnet, теги app-v*) и Funnel (без Tailscale на телефоне, теги funnel-v*).
 # PR — debug-APK обеих в артефактах. После мержа в main (изменения в android/) — сам берёт
-# следующий номер (patch+1 от последнего тега app-v*), собирает подписанный release-APK
-# и создаёт тег + выпуск на GitHub в этом же job (тег от GITHUB_TOKEN не запускает
-# другие workflow). Ручной тег app-vX.Y.Z тоже работает (смена минорной версии).
+# следующий номер, общий для обеих сборок (.github/scripts/app-version.sh: мелкое обновление — Z+1,
+# крупное — поднять X.Y в android/version.txt), собирает подписанные release-APK и создаёт теги
+# и выпуски на GitHub в этом же job (тег от GITHUB_TOKEN не запускает другие workflow).
+# Ручной тег app-vX.Y.Z тоже работает.
 name: android
 
 on:
   pull_request:
-    paths: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh"]
+    paths: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh", ".github/scripts/app-version.sh"]
   push:
     branches: [main]
-    paths: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh"]
+    paths: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh", ".github/scripts/app-version.sh"]
     tags: ["app-v*"]
   workflow_dispatch:
 
@@ -66,44 +67,18 @@ jobs:
 
       - name: Version
         id: ver
-        # Перезапуск после сбоя на полпути: если на этом коммите уже есть тег сборки, берём его
-        # номер (а не +1) — у основной и Funnel отдельно; готовый выпуск ниже не перезаписывается.
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/app-v* ]]; then
-            v="${GITHUB_REF#refs/tags/app-v}"
-          else
-            v=$(git tag -l 'app-v*' --points-at "$GITHUB_SHA" | sed 's/^app-v//' | sort -V | tail -n1)
-          fi
-          if [ -z "$v" ]; then
-            last=$(git tag -l 'app-v*' | sed 's/^app-v//' | sort -V | tail -n1)
-            if [ -z "$last" ]; then
-              v="1.0.0"
-            else
-              IFS=. read -r a b c <<< "$last"
-              v="$a.$b.$((c + 1))"
-            fi
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
-          # сборка Funnel — своя нумерация (теги funnel-v*), всегда patch+1
-          f=$(git tag -l 'funnel-v*' --points-at "$GITHUB_SHA" | sed 's/^funnel-v//' | sort -V | tail -n1)
-          if [ -z "$f" ]; then
-            last=$(git tag -l 'funnel-v*' | sed 's/^funnel-v//' | sort -V | tail -n1)
-            if [ -z "$last" ]; then
-              f="1.0.0"
-            else
-              IFS=. read -r a b c <<< "$last"
-              f="$a.$b.$((c + 1))"
-            fi
-          fi
-          echo "funnel=$f" >> "$GITHUB_OUTPUT"
-          echo "Версия: $v, Funnel: $f"
+        # один номер для основной сборки и Funnel, правила — в самом скрипте
+        run: bash .github/scripts/app-version.sh >> "$GITHUB_OUTPUT"
 
       - name: Check signing secrets
         id: keys
         env:
           KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KS" ]; then
+          if [ "${{ steps.ver.outputs.skip }}" = "true" ]; then
+            echo "Более новый код уже выпущен — собирать нечего."
+            echo "ok=0" >> "$GITHUB_OUTPUT"
+          elif [ -z "$KS" ]; then
             echo "::warning::Нет секрета ANDROID_KEYSTORE_BASE64 — выпуск пропущен (debug-APK собирается на PR)."
             echo "ok=0" >> "$GITHUB_OUTPUT"
           else
@@ -136,24 +111,21 @@ jobs:
           export ANDROID_KEYSTORE_FILE="$RUNNER_TEMP/release.jks"
           echo "$KS" | base64 -d > "$ANDROID_KEYSTORE_FILE"
           v=${{ steps.ver.outputs.version }}
-          f=${{ steps.ver.outputs.funnel }}
-          # у сборок разные номера версий: отдельные запуски gradle с -PappVersion
-          gradle -p android assembleTailnetRelease -PappVersion=$v $FCM_ARGS --stacktrace
-          gradle -p android assembleFunnelRelease -PappVersion=$f $FCM_ARGS --stacktrace
+          gradle -p android assembleTailnetRelease assembleFunnelRelease -PappVersion=$v $FCM_ARGS --stacktrace
           rm -f "$ANDROID_KEYSTORE_FILE"
           mkdir -p out funnel
           # «Что нового» для карточки обновления в приложении: коммиты приложения после прошлого выпуска
           notes() {  # $1 — префикс тега, $2 — номер этого выпуска
             local last
             last=$(git tag -l "$1[0-9]*" --sort=-v:refname | grep -vxF "$1$2" | head -1)
-            git log --no-merges -n 12 --format='• %s' ${last:+"$last.."}"$GITHUB_SHA" -- android/app/src
+            git log --no-merges -n 12 --format='• %s' ${last:+"$last.."}"$GITHUB_SHA" -- android/app/src android/version.txt
           }
           notes app-v "$v" > "out/alerts-svitlo-$v.txt"
-          notes funnel-v "$f" > "funnel/alerts-svitlo-funnel-$f.txt"
+          notes funnel-v "$v" > "funnel/alerts-svitlo-funnel-$v.txt"
           cp android/app/build/outputs/apk/tailnet/release/app-tailnet-release.apk "out/alerts-svitlo-$v.apk"
           (cd out && sha256sum "alerts-svitlo-$v.apk" > "alerts-svitlo-$v.apk.sha256")
-          cp android/app/build/outputs/apk/funnel/release/app-funnel-release.apk "funnel/alerts-svitlo-funnel-$f.apk"
-          (cd funnel && sha256sum "alerts-svitlo-funnel-$f.apk" > "alerts-svitlo-funnel-$f.apk.sha256")
+          cp android/app/build/outputs/apk/funnel/release/app-funnel-release.apk "funnel/alerts-svitlo-funnel-$v.apk"
+          (cd funnel && sha256sum "alerts-svitlo-funnel-$v.apk" > "alerts-svitlo-funnel-$v.apk.sha256")
           ls -l out funnel
 
       - name: Publish release
@@ -180,7 +152,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          f=${{ steps.ver.outputs.funnel }}
+          f=${{ steps.ver.outputs.version }}
           if gh release view "funnel-v$f" >/dev/null 2>&1; then
             # выпуск уже есть (перезапуск): в funnel-latest должен попасть тот же самый файл
             gh release download "funnel-v$f" --pattern '*.apk' --dir funnel --clobber
