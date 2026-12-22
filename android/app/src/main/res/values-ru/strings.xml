@@ -160,4 +160,27 @@
     <string name="upd_mb">%1$.1f МБ</string>
     <string name="upd_banner">⬆️ Вышла версия приложения %1$s</string>
     <string name="upd_open">Открыть</string>
+
+    <!-- шкала света, время тревоги, карта, фильтр ленты -->
+    <string name="dur_m">%1$d мин</string>
+    <string name="dur_d">%1$d д</string>
+    <string name="dur_h">%1$d ч</string>
+    <string name="dur_hm">%1$d ч %2$d мин</string>
+    <string name="dur_dh">%1$d д %2$d ч</string>
+    <string name="alert_since">⏱ идёт %1$s, с %2$s</string>
+    <string name="power_off_left">🔴 Сейчас без света\nДо включения %1$s (в %2$s)</string>
+    <string name="power_on_left">🟢 Сейчас свет есть\nДо отключения %1$s (в %2$s)</string>
+    <string name="power_no_today">Графика на сегодня ещё нет</string>
+    <string name="power_reference">График для справки: когда его применять, решает диспетчер</string>
+    <string name="today">Сегодня</string>
+    <string name="tomorrow">Завтра</string>
+    <string name="day_no_off">без отключений</string>
+    <string name="day_off_sum">без света %1$s</string>
+    <string name="map_hours">🎞 По часам</string>
+    <string name="map_zoom_hint">Увеличить — двумя пальцами или двойным нажатием</string>
+    <string name="filter_all">Все</string>
+    <string name="filter_alerts">🚨 Тревоги</string>
+    <string name="filter_power">💡 Свет</string>
+    <string name="filter_other">📋 Другое</string>
+    <string name="feed_empty_filter">Таких сообщений ещё нет.</string>
 </resources>

@@ -848,3 +848,51 @@ def test_push_payload_fits_fcm_limit():
     assert push.DATA_MAX - 5 <= size <= push.DATA_MAX < 4096
     assert p["body"].endswith("…") and p["ts"] == "1766390000" and p["test"] == "1"
     assert push.cut_bytes("коротко", 100) == "коротко"
+
+
+# ---------- карта по часам, типы за сутки, порядок тревог, справочный график ----------
+
+def test_map_gif_and_types_endpoints():
+    db = make_db()
+    token = add_device(db)
+    deps = make_deps(db)
+    assert call(deps, "/api/v1/map.gif", token)[0] == 404        # бот собран без анимации
+
+    async def gif(sub):
+        return b"GIF89a " + str(sub.chat_id).encode()
+    deps.map_gif = gif
+    deps.map24_types = lambda: ["air_raid", "artillery_shelling"]
+    assert call(deps, "/api/v1/map.gif", token) == (200, "image/gif", b"GIF89a -1")
+    types = call(deps, "/api/v1/map24/types", token)[2]["types"]
+    assert [t["id"] for t in types] == ["air_raid", "artillery_shelling"] and all(t["name"] for t in types)
+    assert call(deps, "/api/v1/map.gif")[0] == 401
+
+
+def test_map24_types_from_log(monkeypatch):
+    now = 1_000_000.0
+    rows = [({"alert_type": "artillery_shelling"}, now - 200_000, now - 90_000),   # кончилась раньше суток
+            ({"alert_type": "air_raid"}, now - 200_000, now - 80_000),
+            ({"alert_type": "chemical"}, now - 200_000, None)]                     # ещё идёт
+    assert main.types_since(rows, now - 86_400) == [t for t in main.alerts.ALERT_TYPES
+                                                     if t in ("air_raid", "chemical")]
+
+
+def test_alerts_in_same_order_as_text():
+    def a(title, oblast, typ="raion"):
+        return {"location_title": title, "location_oblast": oblast, "location_type": typ,
+                "location_raion": title if typ == "raion" else None, "alert_type": "air_raid"}
+    items = [a("Ніжинський район", CH), a(KY, KY, "oblast"), a("Бориспільський район", KY), a("Корюківський район", CH)]
+    got = [x["location_title"] for x in main.alerts.in_order(items, [KY, CH])]
+    assert got == [KY, "Бориспільський район", "Корюківський район", "Ніжинський район"]
+    text = main.alerts.fmt_list(items, [KY, CH])
+    assert [text.index(t.split()[0]) for t in got[1:]] == sorted(text.index(t.split()[0]) for t in got[1:])
+
+
+def test_reference_schedule_is_marked():
+    db = make_db()
+    token = add_device(db)
+    db.update(-1, power="chernihiv,kherson", queue="chernihiv:1.1,kherson:1.1")
+    db.sched_put("kherson", "1.1", "2026-12-18", [["08:00", "10:00"]])
+    db.commit()
+    qs = call(make_deps(db), "/api/v1/power", token)[2]["queues"]
+    assert {q["src"]: q["reference"] for q in qs} == {"chernihiv": False, "kherson": True}

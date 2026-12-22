@@ -30,7 +30,7 @@ from datetime import datetime, timedelta
 
 from aiohttp import web
 
-from . import alerts, applink, i18n, power
+from . import alerts, applink, i18n, power, regions
 from .config import TZ
 from .db import DB, Sub
 
@@ -60,6 +60,8 @@ class Deps:
     power_name: Callable[[str], str]
     power_oblast: Callable[[str, str | None], str]
     options: Callable[[str | None], dict] = lambda lang: {}
+    map_gif: Callable[[Sub], Awaitable[bytes]] | None = None    # карта по часам за сутки
+    map24_types: Callable[[], list[str]] = list                 # какие типы тревог были за сутки
     queues: Callable[[str], Awaitable[list[str]]] | None = None
     change: Callable[[Sub, dict, str], Awaitable[Sub]] | None = None
     push_on: bool = False            # на сервере задан ключ Firebase
@@ -221,6 +223,8 @@ def power_queues(deps: Deps, sub: Sub, from_day: str, days: set[str] | None = No
             "queue": q or None,
             "days": {d: [list(x) for x in iv] for d, iv in by_day.items()},
             "manual": sorted(d for d in by_day if main and d in manual_days),
+            # постоянный график для справки (Херсон): когда его применяют, неизвестно
+            "reference": bool(src) and regions.is_static(src),
         })
     return out
 
@@ -284,7 +288,7 @@ async def _alerts_payload(deps: Deps, sub: Sub) -> dict:
     text = alerts.fmt_list(mine, sub.oblasts, lang) if mine else i18n.t(lang, "no_alerts")
     if not sub.oblasts:
         text = i18n.t(lang, "need_oblast")
-    return {"items": [alert_item(a, lang) for a in mine], "text": text,
+    return {"items": [alert_item(a, lang) for a in alerts.in_order(mine, sub.oblasts)], "text": text,
             "source": deps.source_name(lang)}
 
 
@@ -403,22 +407,36 @@ async def h_settings_post(request: web.Request):
     return web.json_response(settings_data(deps, new))
 
 
-async def _png(make: Awaitable[bytes]) -> web.Response:
+async def _image(make: Awaitable[bytes], content_type: str = "image/png") -> web.Response:
     try:
         data = await make
     except Exception as e:  # noqa: BLE001
         log.warning("api: карта не нарисовалась: %s", alerts.err_text(e))
         return _err(503, "map_unavailable")
-    return web.Response(body=data, content_type="image/png", headers={"Cache-Control": "no-store"})
+    return web.Response(body=data, content_type=content_type, headers={"Cache-Control": "no-store"})
 
 
 async def h_map(request: web.Request):
-    return await _png(request.app[DEPS].map_png(request["sub"]))
+    return await _image(request.app[DEPS].map_png(request["sub"]))
 
 
 async def h_map24(request: web.Request):
     typ = request.query.get("type")
-    return await _png(request.app[DEPS].map24_png(request["sub"], typ if typ in alerts.ALERT_TYPES else None))
+    return await _image(request.app[DEPS].map24_png(request["sub"], typ if typ in alerts.ALERT_TYPES else None))
+
+
+async def h_map24_types(request: web.Request):
+    """Типы тревог за последние сутки по всей Украине — для выбора типа на карте за сутки."""
+    lang = request["sub"].lang
+    return web.json_response({"types": [{"id": t, "name": i18n.t(lang, t)}
+                                        for t in request.app[DEPS].map24_types()]})
+
+
+async def h_map_gif(request: web.Request):
+    deps: Deps = request.app[DEPS]
+    if deps.map_gif is None:
+        return _err(404, "not_found")
+    return await _image(deps.map_gif(request["sub"]), "image/gif")
 
 
 def make_app(deps: Deps) -> web.Application:
@@ -443,6 +461,8 @@ def make_app(deps: Deps) -> web.Application:
     app.router.add_get("/api/v1/messages", h_messages)
     app.router.add_get("/api/v1/map.png", h_map)
     app.router.add_get("/api/v1/map24.png", h_map24)
+    app.router.add_get("/api/v1/map24/types", h_map24_types)
+    app.router.add_get("/api/v1/map.gif", h_map_gif)
     return app
 
 

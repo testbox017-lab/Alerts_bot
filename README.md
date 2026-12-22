@@ -213,7 +213,7 @@ Android-приложение — «второй экран» Telegram-чата.
 API (`Authorization: Bearer <токен>`): `GET /api/v1/me`, `/summary` (тревоги + свет сейчас и
 ближайшее отключение), `/alerts`, `/power?day=today|tomorrow`, `/stats?days=1|7`,
 `/settings`, `/messages?after=<id>` (последние 300 сообщений бота в этот чат),
-`/map.png`, `/map24.png?type=…`; `/api/v1/health` — без токена. Для телефонов с `/app full`:
+`/map.png`, `/map24.png?type=…`, `/map24/types` (какие типы были за сутки), `/map.gif` (по часам); `/api/v1/health` — без токена. Для телефонов с `/app full`:
 `GET /options` (варианты, как у кнопок), `/queues?src=…` (очереди поставщика),
 `POST /settings` (JSON только с изменёнными полями: `oblasts`, `power` {поставщик: [очереди]},
 `remind`, `remind_up`, `summary`, `quiet`, `mute`; районы — только в боте), без уровня full — 403. Новых запросов к
