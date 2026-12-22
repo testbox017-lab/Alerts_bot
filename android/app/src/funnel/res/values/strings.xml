@@ -8,4 +8,5 @@
     <string name="err_network">Немає зв\'язку з ботом. Чи є інтернет? (%1$s)</string>
     <string name="widget_offline">⚠ Немає зв\'язку з ботом</string>
     <string name="update_allow">Дозвольте встановлювати додатки з «Тривоги і світло · Funnel» і натисніть ще раз.</string>
+    <string name="quick_tile">Тривоги · Funnel</string>
 </resources>

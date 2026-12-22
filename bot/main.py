@@ -5,7 +5,7 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import aiohttp
@@ -2366,13 +2366,23 @@ def app_options(lang: str | None) -> dict:
         "quiet": QUIET_CHOICES,
         "types": [{"id": t, "name": type_name(t, lang)} for t in alerts.ALERT_TYPES],
         "max": {"oblasts": MAX_OBLASTS, "power": MAX_POWER, "queues": MAX_QUEUES},
+        "raions": True,     # бот отдаёт /raions и принимает выбор районов
     }
+
+
+async def app_raions(oblast: str) -> list[dict] | None:
+    """Районы и громады области для приложения; None — справочник сейчас недоступен."""
+    tree = await region_tree()
+    if not tree or oblast not in tree:
+        return None
+    return [{"name": r, "hromadas": [{"name": h, "title": hromada_btn(h)} for h in tree[oblast][r]]}
+            for r in places.raion_list(tree, oblast)]
 
 
 _QUEUE_RE = re.compile(r"^[\w.\-]{1,12}$")
 
 
-def settings_fields(sub: Sub, body: dict) -> dict:
+def settings_fields(sub: Sub, body: dict, tree: places.Tree | None = None) -> dict:
     """Изменения из приложения (POST /api/v1/settings) -> поля DB.update.
     Те же ограничения, что у кнопок бота. ValueError("bad_<поле>") — неверное значение."""
     if not isinstance(body, dict):
@@ -2411,14 +2421,28 @@ def settings_fields(sub: Sub, body: dict) -> dict:
             if not isinstance(val, list) or any(t not in alerts.ALERT_TYPES for t in val):
                 raise ValueError("bad_mute")
             out["mute"] = ",".join(t for t in alerts.ALERT_TYPES if t in val) or None
-        else:
+        elif key not in ("raions", "raion_typed"):
             raise ValueError("bad_field")
+    # районы — после областей: выбирать их можно и у области, добавленной этим же запросом
+    if "raions" in body:
+        val = body["raions"]
+        mine = body.get("oblasts", sub.oblasts)
+        if not isinstance(val, dict) or any(o not in mine for o in val):
+            raise ValueError("bad_raions")
+        for ob, pairs in val.items():
+            out["raion"] = places.set_oblast(out.get("raion", sub.raion), ob, pairs, tree)
+    if "raion_typed" in body:       # ручной фильтр из приложения можно только убрать
+        if body["raion_typed"] != []:
+            raise ValueError("bad_raion_typed")
+        out["raion"] = places.dump([e for e in places.parse(out.get("raion", sub.raion)) if e.oblast])
     return out
 
 
 async def app_change(sub: Sub, body: dict, device: str) -> Sub:
     """Изменение настроек из приложения: как кнопками бота, итог — сообщением в чат."""
-    fields = {k: v for k, v in settings_fields(sub, body).items() if getattr(sub, k) != v}
+    tree = await region_tree() if isinstance(body, dict) and body.get("raions") else None
+    sub = db.get(sub.chat_id) or sub    # пока грузился справочник, настройки могли поменять в боте
+    fields = {k: v for k, v in settings_fields(sub, body, tree).items() if getattr(sub, k) != v}
     if not fields:      # в том числе повтор уже выполненного запроса: второго сообщения нет
         return sub
     db.update(sub.chat_id, **fields)
@@ -2428,6 +2452,38 @@ async def app_change(sub: Sub, body: dict, device: str) -> Sub:
     return new
 
 
+def app_svet(sub: Sub, body: dict, device: str) -> None:
+    """Ручная правка графика из приложения, как /svet: {"day": "2026-12-22", "intervals": [["18:00", "20:00"]]}.
+    intervals: [] — отключений не будет, null — убрать правку этого дня. ValueError — неверное значение."""
+    if not isinstance(body, dict):
+        raise ValueError("bad_json")
+    day, val = body.get("day"), body.get("intervals", "")
+    today = datetime.now(TZ).date()
+    if day not in (today.isoformat(), (today + timedelta(days=1)).isoformat()):
+        raise ValueError("bad_day")
+    before = db.overrides(sub.chat_id).get(day)
+    name = f"{date.fromisoformat(day):%d.%m}"
+    if val is None:
+        if before is None:      # повтор уже выполненного запроса
+            return
+        db.override_clear(sub.chat_id, day)
+        text = T(sub.lang, "app_svet_off", name=device, day=name)
+    else:
+        if (not isinstance(val, list) or len(val) > 24
+                or not all(isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) for p in val)):
+            raise ValueError("bad_intervals")
+        try:
+            intervals = power.parse_intervals([f"{a}-{b}" for a, b in val])
+        except ValueError:
+            raise ValueError("bad_intervals") from None
+        if intervals == before:
+            return
+        db.override_put(sub.chat_id, day, intervals)
+        text = T(sub.lang, "app_svet", name=device) + "\n✍️ " + power.fmt_day(day, intervals, sub.lang)
+    log.info("график чата %s исправлен из приложения (%s): %s", sub.chat_id, device, day)
+    bg_send(sub.chat_id, text)
+
+
 def api_deps() -> api.Deps:
     return api.Deps(
         db=db, current_alerts=current_alerts,
@@ -2435,7 +2491,8 @@ def api_deps() -> api.Deps:
         schedule_text=schedule_text, stats_text=stats_text, describe=describe,
         map_png=map_png, map24_png=map24_png, map_gif=history_gif, map24_types=map24_types,
         power_name=power_name, power_oblast=power_oblast,
-        options=app_options, queues=source_queues, change=app_change, push_on=fcm is not None,
+        options=app_options, queues=source_queues, change=app_change, raions=app_raions,
+        svet=app_svet, push_on=fcm is not None,
         push_probe=push_probe,
         version=config.BOT_VERSION, funnel=bool(config.API_FUNNEL_URL), linked=app_linked,
         logout=app_logout, funnel_actions=config.API_FUNNEL_ACTIONS,

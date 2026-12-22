@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Звук канала Android находит по имени (android.resource://…/raw/alert_siren): при сжатии не удалять. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/alert_siren" />

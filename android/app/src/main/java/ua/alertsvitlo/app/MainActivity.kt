@@ -5,6 +5,7 @@ package ua.alertsvitlo.app
 import android.app.LocaleManager
 import android.content.Intent
 import android.content.res.Configuration
+import android.provider.Settings
 import android.os.Bundle
 import android.os.LocaleList
 import androidx.activity.ComponentActivity
@@ -124,6 +125,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         if (savedInstanceState == null) take(intent)
+        QuickAccess.publish(this)
         val prefs = Prefs(this)
         setContent {
             val ctx = LocalContext.current
@@ -322,7 +324,12 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
     val opened = pushText.value
     var askExit by remember { mutableStateOf(false) }
     if (askExit) ExitDialog(onClose = { askExit = false }, onLogout = { askExit = false; onUnlink() })
-    LaunchedEffect(opened) { if (opened != null) { tab = tabFor(opened.kind); reload++ } }
+    LaunchedEffect(opened) {
+        if (opened == null) return@LaunchedEffect
+        tab = tabFor(opened.kind)
+        reload++
+        if (opened.text.isBlank()) pushText.value = null    // ярлык или плитка: только открыть экран
+    }
     Scaffold(
         topBar = {
             TopAppBar(
@@ -349,7 +356,7 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
             newVersion?.let { v ->
                 UpdateBanner(v, onOpen = { newVersion = null; tab = Tab.More }, onClose = { newVersion = null })
             }
-            opened?.let { o ->
+            opened?.takeIf { it.text.isNotBlank() }?.let { o ->
                 // текст уведомления — карточкой над экраном, ✕ убирает
                 Card(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
@@ -381,15 +388,17 @@ fun MainScreen(api: Api, prefs: Prefs, pushText: MutableState<Opened?>, onUnlink
     }
 }
 
-/** Что открыть по нажатому push. */
+/** Что открыть по нажатому push; без текста — по ярлыку или плитке (QuickAccess). */
 data class Opened(val text: String, val kind: String)
 
 fun opened(intent: Intent): Opened? =
     intent.getStringExtra(Push.EXTRA_TEXT)?.let { Opened(it, intent.getStringExtra(Push.EXTRA_KIND) ?: "alert") }
+        ?: QuickAccess.screen(intent)?.let { Opened("", it) }
 
-/** Вкладка для вида сообщения (виды — bot/applink.py KINDS). */
+/** Вкладка для вида сообщения (виды — bot/applink.py KINDS) или экрана из ярлыка (TileSource.screens). */
 private fun tabFor(kind: String): Tab = when (kind) {
-    "alert", "clear" -> Tab.Alerts
+    "alert", "clear", "alerts" -> Tab.Alerts
+    "map" -> Tab.Map
     "power", "schedule" -> Tab.Power
     else -> Tab.Feed
 }
@@ -458,11 +467,11 @@ fun LoadLine(s: Load<*>, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun <T : Any> Loader(api: Api, key: Any, reload: Int = 0, live: Boolean = true, load: suspend (Api) -> T, content: @Composable (T) -> Unit) {
+fun <T : Any> Loader(api: Api, key: Any, reload: Int = 0, live: Boolean = true, line: Boolean = true, load: suspend (Api) -> T, content: @Composable (T) -> Unit) {
     val s = rememberLoad(api, key, reload, live, load)
     val body = @Composable {
         Column(Modifier.fillMaxSize()) {
-            LoadLine(s, Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp))
+            if (line || s.error != null) LoadLine(s, Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp))
             val d = s.data
             if (d != null) Box(Modifier.weight(1f).fillMaxWidth()) { content(d) }
             // прокрутка — чтобы жест «потянуть вниз» работал и на пустом экране
@@ -684,6 +693,8 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onExit: () -> Unit) {
             }
             if (s.error != null) OutlinedButton(onClick = s.refresh) { Text(stringResource(R.string.conn_retry)) }
             PushSection(api, prefs, me)
+            if (Push.built) LoudSection(prefs)
+            QuickAccessCard()
             if (full) LockSection(prefs)
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askLang = true }) {
                 Text(stringResource(R.string.lang_button))
@@ -725,6 +736,37 @@ private fun PushSection(api: Api, prefs: Prefs, me: JSONObject?) {
         },
         probe = api::pushTest,
     )
+}
+
+/** «📢 Гучна тривога»: отдельный звук, который слышно и в «Не беспокоить». */
+@Composable
+fun LoudSection(prefs: Prefs) {
+    val ctx = LocalContext.current
+    var on by remember { mutableStateOf(prefs.loud) }
+    fun open(vararg actions: Intent) {      // не у всех оболочек есть все экраны настроек
+        actions.any { a -> runCatching { ctx.startActivity(a) }.isSuccess }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SwitchRow(stringResource(R.string.loud_toggle), on, stringResource(R.string.loud_hint)) {
+            if (it) Push.loudChannel(ctx)
+            on = it
+            prefs.loud = it
+        }
+        if (on) {
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { Push.loudSample(ctx) }) { Text(stringResource(R.string.loud_try)) }
+            Text(stringResource(R.string.loud_dnd), style = MaterialTheme.typography.bodySmall)
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                open(Intent(Settings.ACTION_ZEN_MODE_PRIORITY_SETTINGS), Intent(Settings.ACTION_SOUND_SETTINGS))
+            }) { Text(stringResource(R.string.loud_dnd_open)) }
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                open(
+                    Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, Push.CH_LOUD),
+                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName),
+                )
+            }) { Text(stringResource(R.string.loud_channel)) }
+        }
+    }
 }
 
 /** «🔒 Відбиток перед змінами». Выключить защиту может только тот, кто её пройдёт. */

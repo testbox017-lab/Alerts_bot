@@ -21,6 +21,8 @@ data class Queue(
     val src: String?, val oblast: String?, val queue: String?,
     val days: Map<LocalDate, List<IntRange>>,
     val reference: Boolean,     // график для справки (Херсон): когда его применяют, неизвестно
+    val main: Boolean = false,  // очередь главной области: на неё действуют ручные правки
+    val manual: Set<LocalDate> = emptySet(),    // дни, исправленные вручную
 )
 
 /** «09:30» → 570, «24:00» → 1440. */
@@ -38,6 +40,8 @@ fun queuesOf(d: JSONObject): List<Queue> {
                     .map { minuteOf(it.getString(0))..minuteOf(it.getString(1)) }
             }.toSortedMap(),
             q.optBoolean("reference"),
+            q.optBoolean("main"),
+            q.optJSONArray("manual").strings().map(LocalDate::parse).toSet(),
         )
     }
 }

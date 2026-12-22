@@ -144,7 +144,10 @@ is posted to the chat) and `/app read <name>` (view only, default). Group chats:
 admins only. Requests carry `Authorization: Bearer <token>`; endpoints: `/api/v1/me`, `/summary`,
 `/alerts`, `/power`, `/stats`, `/settings`, `/messages`, `/map.png`, `/map24.png`, `/map24/types`, `/map.gif`, `/health` (no token). `POST /push/test` sends a test push to the asking phone only: the app shows how many
 seconds it took and what to allow in the battery settings if Android held it back. The app keeps the last data on the phone and
-shows it, with its time, when there is no connection.
+shows it, with its time, when there is no connection. With `/app full`, `GET /raions?oblast=…` and the `raions` field of
+`POST /settings` pick raions/hromadas, and `POST /svet` edits the main oblast's schedule by hand (today or tomorrow).
+"Loud alert" (off by default) plays a siren as an alarm, so it is heard in Do Not Disturb when alarms are allowed there;
+there is also a quick settings tile (fetches data only while the shade is open) and app icon shortcuts.
 The port is never exposed to the internet: compose binds it to `127.0.0.1:8081:8081` and Tailscale forwards
 tailnet connections to it (`tailscale serve --bg --tcp=8081 tcp://127.0.0.1:8081`, survives reboots;
 Docker bypasses ufw, so ufw rules are not relied on). `API_PUBLIC_URL=http://100.x.y.z:8081`.

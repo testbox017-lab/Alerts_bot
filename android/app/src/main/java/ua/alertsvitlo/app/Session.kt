@@ -42,6 +42,7 @@ object Session {
         prefs.unlink(LOST_TOKEN)
         Offline.wipe(context.filesDir)
         Widget.wipe(context)
+        QuickAccess.wipe(context)
         changed()
     }
 
@@ -60,6 +61,7 @@ object Session {
         Push.forgetSeen(app)
         app.getSystemService(NotificationManager::class.java).cancelAll()
         Widget.wipe(app)
+        QuickAccess.wipe(app)
         changed()
         Push.scope.launch {
             val told = try {

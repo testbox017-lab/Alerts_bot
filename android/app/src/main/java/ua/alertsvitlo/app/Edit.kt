@@ -2,6 +2,7 @@
 
 package ua.alertsvitlo.app
 
+import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,7 +43,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Настройки чата, которые можно менять из приложения (как кнопками в боте; районы — только в боте). */
+/** Настройки чата, которые можно менять из приложения (как кнопками в боте). */
 data class Draft(
     val oblasts: List<String>,
     val power: List<Pair<String, List<String>>>,   // порядок важен: первая область — главная
@@ -51,12 +52,15 @@ data class Draft(
     val summary: String?,
     val quiet: String?,
     val mute: Set<String>,
+    val raions: Map<String, List<Place>> = emptyMap(),     // область → районы и громады; нет — вся область
+    val typed: List<String> = emptyList(),      // ручной фильтр /raion текст: здесь его можно только убрать
 )
 
 fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).map { getString(it) }
 
 fun draftOf(st: JSONObject): Draft {
     val pw = st.optJSONObject("power") ?: JSONObject()
+    val rn = st.optJSONObject("raions") ?: JSONObject()
     return Draft(
         oblasts = st.optJSONArray("oblasts").strings(),
         power = pw.keys().asSequence().map { it to pw.optJSONArray(it).strings() }.toList(),
@@ -65,6 +69,8 @@ fun draftOf(st: JSONObject): Draft {
         summary = st.str("summary"),
         quiet = st.str("quiet"),
         mute = st.optJSONArray("mute").strings().toSet(),
+        raions = rn.keys().asSequence().associateWith { placesOf(rn.optJSONArray(it)) },
+        typed = st.optJSONArray("raion_typed").strings(),
     )
 }
 
@@ -80,8 +86,20 @@ fun changes(old: Draft, new: Draft): JSONObject {
     if (old.summary != new.summary) body.put("summary", new.summary ?: JSONObject.NULL)
     if (old.quiet != new.quiet) body.put("quiet", new.quiet ?: JSONObject.NULL)
     if (old.mute != new.mute) body.put("mute", JSONArray(new.mute.sorted()))
+    val raions = JSONObject()
+    new.oblasts.forEach { o ->
+        val was = old.raions[o].orEmpty()
+        val now = new.raions[o].orEmpty()
+        if (was.toSet() != now.toSet()) raions.put(o, JSONArray(now.map { JSONArray(listOf(it.raion, it.hromada)) }))
+    }
+    if (raions.length() > 0) body.put("raions", raions)
+    if (old.typed != new.typed) body.put("raion_typed", JSONArray(new.typed))
     return body
 }
+
+/** Изменение разрешено: защита выключена (или её нет на телефоне) либо пройдена. */
+suspend fun allowed(ctx: Context, prefs: Prefs, what: String): Boolean =
+    !prefs.confirmBio || !Auth.available(ctx) || Auth.confirm(ctx, ctx.getString(R.string.bio_title), what)
 
 @Composable
 fun Section(title: String, content: @Composable () -> Unit) {
@@ -116,6 +134,8 @@ private fun Editor(api: Api, prefs: Prefs, opt: JSONObject, st: JSONObject, onDo
     var confirm by remember { mutableStateOf<JSONObject?>(null) }
     var busy by remember { mutableStateOf(false) }
     val queues = remember { mutableStateMapOf<String, List<String>>() }
+    var raionsFor by remember { mutableStateOf<String?>(null) }     // открыт выбор районов этой области
+    val scroll = rememberScrollState()
 
     val max = opt.optJSONObject("max") ?: JSONObject()
     val maxO = max.optInt("oblasts", 5)
@@ -132,8 +152,13 @@ private fun Editor(api: Api, prefs: Prefs, opt: JSONObject, st: JSONObject, onDo
     val minutes = { n: Int -> if (n == 0) off else ctx.getString(R.string.minutes, n) }
     fun withCurrent(list: List<String?>, cur: String?) = if (cur in list) list else list + cur
 
+    raionsFor?.let { ob ->
+        val name = oblasts.firstOrNull { it.optString("id") == ob }?.optString("name") ?: ob
+        RaionPicker(api, ob, name, d.raions[ob].orEmpty(), onChange = { d = d.copy(raions = d.raions + (ob to it)) }) { raionsFor = null }
+        return
+    }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Section(stringResource(R.string.sec_oblasts, maxO)) {
@@ -153,7 +178,19 @@ private fun Editor(api: Api, prefs: Prefs, opt: JSONObject, st: JSONObject, onDo
                     )
                 }
             }
-            Text(stringResource(R.string.raion_hint), style = MaterialTheme.typography.bodySmall)
+            // бот старой версии районы из приложения не принимает
+            if (!opt.optBoolean("raions")) Text(stringResource(R.string.raion_hint), style = MaterialTheme.typography.bodySmall)
+            else {
+                d.oblasts.forEach { ob ->
+                    val name = oblasts.firstOrNull { it.optString("id") == ob }?.optString("name") ?: ob
+                    val sel = d.raions[ob].orEmpty().joinToString(", ") { it.title }.ifEmpty { stringResource(R.string.raion_all) }
+                    OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { raionsFor = ob }) { Text("📍 $name: $sel") }
+                }
+                if (d.typed.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.raion_typed, d.typed.joinToString(", ")), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { d = d.copy(typed = emptyList()) }) { Text(stringResource(R.string.remove)) }
+                }
+            }
         }
 
         Section(stringResource(R.string.sec_power, maxP, maxQ)) {
@@ -264,8 +301,9 @@ private fun Editor(api: Api, prefs: Prefs, opt: JSONObject, st: JSONObject, onDo
             "oblasts" to R.string.sec_oblasts, "power" to R.string.sec_power, "remind" to R.string.sec_remind,
             "remind_up" to R.string.sec_remind_up, "summary" to R.string.sec_summary,
             "quiet" to R.string.sec_quiet, "mute" to R.string.sec_types,
+            "raions" to R.string.sec_raions, "raion_typed" to R.string.sec_raions,
         )
-        val what = body.keys().asSequence().mapNotNull { names[it] }
+        val what = body.keys().asSequence().mapNotNull { names[it] }.distinct()
             .joinToString(", ") { ctx.getString(it, maxO, maxQ).substringBefore(" (").drop(2).trim() }
         AlertDialog(
             onDismissRequest = { confirm = null },
@@ -277,9 +315,7 @@ private fun Editor(api: Api, prefs: Prefs, opt: JSONObject, st: JSONObject, onDo
                     busy = true
                     scope.launch {
                         try {
-                            if (prefs.confirmBio && Auth.available(ctx) &&
-                                !Auth.confirm(ctx, ctx.getString(R.string.bio_title), what)
-                            ) {
+                            if (!allowed(ctx, prefs, what)) {
                                 error = ctx.getString(R.string.bio_failed)
                                 return@launch
                             }

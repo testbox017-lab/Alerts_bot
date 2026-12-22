@@ -7,4 +7,5 @@
     <string name="err_network">Нет связи с ботом. Есть ли интернет? (%1$s)</string>
     <string name="widget_offline">⚠ Нет связи с ботом</string>
     <string name="update_allow">Разрешите устанавливать приложения из «Тревоги и свет · Funnel» и нажмите ещё раз.</string>
+    <string name="quick_tile">Тревоги · Funnel</string>
 </resources>

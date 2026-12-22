@@ -124,6 +124,44 @@ def keep_oblasts(raion: str | None, oblasts: list[str]) -> str | None:
     return dump([e for e in parse(raion) if e.oblast is None or _norm(e.oblast) in keep])
 
 
+def picked(raion: str | None) -> dict[str, list[list[str]]]:
+    """Выбор кнопками для приложения: {область: [[район, громада], ...]}, громада "" — весь район."""
+    out: dict[str, list[list[str]]] = {}
+    for e in parse(raion):
+        if e.oblast is not None:
+            out.setdefault(e.oblast, []).append([e.raion, e.hromada])
+    return out
+
+
+def typed(raion: str | None) -> list[str]:
+    """Элементы ручного фильтра (/raion текст)."""
+    return [e.raion for e in parse(raion) if e.oblast is None]
+
+
+def set_oblast(raion: str | None, oblast: str, pairs: list, tree: "Tree | None") -> str | None:
+    """Заменить выбор одной области списком [[район, громада], ...] из приложения; пустой — вся область.
+    Названия — только из справочника (или уже выбранные раньше): с опечаткой чат молча
+    остался бы без тревог. Весь район заменяет свои громады. ValueError — неверный список."""
+    old = selected(raion, oblast)
+    known = (tree or {}).get(oblast, {})
+    new: list[Entry] = []
+    for p in pairs if isinstance(pairs, list) else [None]:
+        if not (isinstance(p, list) and len(p) == 2 and all(isinstance(x, str) for x in p) and any(p)):
+            raise ValueError("bad_raions")
+        e = Entry(oblast, *p)
+        ok = e.hromada in known.get(e.raion, []) if e.hromada else e.raion in known
+        if e not in old and not ok:
+            raise ValueError("bad_raions")
+        if e not in new:
+            new.append(e)
+    whole = {e.raion for e in new if not e.hromada}
+    new = [e for e in new if not (e.hromada and e.raion in whole)]
+    if set(new) == set(old):
+        return raion
+    rest = [e for e in parse(raion) if e not in old]
+    return dump(rest + new)
+
+
 def short(name: str) -> str:
     return name.replace(" територіальна громада", " громада")
 

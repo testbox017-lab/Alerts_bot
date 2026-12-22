@@ -25,12 +25,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -137,13 +139,31 @@ private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
 fun PowerTab(api: Api, reload: Int) {
-    Loader(api, "power", reload, load = { it.power() }) { d ->
+    val prefs = Prefs(LocalContext.current)
+    var saved by remember { mutableIntStateOf(0) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var result by remember { mutableStateOf<String?>(null) }
+    Loader(api, "power", reload + saved, load = { it.power() }) { d ->
         val now = rememberNow()
         val queues = remember(d) { queuesOf(d) }
+        // бот старой версии или /app read — кнопки правки нет
+        val canEdit = d.optBoolean("edit") && queues.any { it.main }
+        if (editing && canEdit) {
+            SvetEditor(api, prefs, queues, now.toLocalDate()) { msg ->
+                editing = false
+                result = msg
+                if (msg != null) saved++
+            }
+            return@Loader
+        }
         Page {
+            result?.let { Text(it) }
             queues.filter { it.days.isNotEmpty() }.forEach { PowerCard(it, queues.size > 1, now) }
             // текст бота остаётся: в нём ручные правки (✍️) и примечания к графику
             TextCard(null, d.optString("text"))
+            if (canEdit) OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { result = null; editing = true }) {
+                Text(stringResource(R.string.svet_edit))
+            }
         }
     }
 }
@@ -174,14 +194,14 @@ private fun PowerCard(q: Queue, many: Boolean, now: ZonedDateTime) {
                     }
                 }
             )
-            q.days.filterKeys { !it.isBefore(now.toLocalDate()) }.forEach { (day, iv) -> DayBar(day, iv, now) }
+            q.days.filterKeys { !it.isBefore(now.toLocalDate()) }.forEach { (day, iv) -> DayBar(day, iv, now, day in q.manual) }
         }
     }
 }
 
 /** Сутки полосой: часы без света — цветом, вертикальная черта — сейчас. */
 @Composable
-private fun DayBar(day: LocalDate, iv: List<IntRange>, now: ZonedDateTime) {
+private fun DayBar(day: LocalDate, iv: List<IntRange>, now: ZonedDateTime, manual: Boolean) {
     val ctx = LocalContext.current
     val today = now.toLocalDate()
     val name = when (day) {
@@ -191,6 +211,7 @@ private fun DayBar(day: LocalDate, iv: List<IntRange>, now: ZonedDateTime) {
     }
     val sum = if (iv.isEmpty()) stringResource(R.string.day_no_off)
     else stringResource(R.string.day_off_sum, durText(ctx, offMinutes(iv).toLong()))
+        .let { if (manual) "$it · " + stringResource(R.string.day_manual) else it }
     val c = MaterialTheme.colorScheme
     val on = c.surfaceContainerLowest
     val off = c.error

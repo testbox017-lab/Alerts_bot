@@ -946,3 +946,109 @@ def test_reference_schedule_is_marked():
     db.commit()
     qs = call(make_deps(db), "/api/v1/power", token)[2]["queues"]
     assert {q["src"]: q["reference"] for q in qs} == {"chernihiv": False, "kherson": True}
+
+
+# ---------- районы и ручные правки графика из приложения ----------
+
+NI, BA, KR = "Ніжинський район", "Бахмацька територіальна громада", "Крутівська територіальна громада"
+TREE = {CH: {NI: [BA, KR], "Чернігівський район": [], "": ["м. Чернігів"]}, KY: {"Бучанський район": ["Ірпінська громада"]}}
+
+
+def test_raions_from_app():
+    db = make_db()
+    db.update(-1, raion=f"Мена,{CH}/{NI}/{BA}")
+    sub = db.get(-1)
+
+    def raion(body, tree=TREE):
+        return main.settings_fields(sub, body, tree)["raion"]
+    # весь район заменяет свои громады, ручной фильтр остаётся
+    assert raion({"raions": {CH: [[NI, BA], [NI, ""], ["", "м. Чернігів"]]}}) == f"Мена,{CH}/{NI},{CH}//м. Чернігів"
+    assert raion({"raions": {CH: []}}) == "Мена"                            # пусто — вся область
+    assert raion({"raions": {CH: [[NI, BA]]}}) == sub.raion                 # то же самое — без изменений
+    assert raion({"raions": {CH: [[NI, BA]]}}, tree=None) == sub.raion      # справочника нет: прежний выбор можно
+    assert raion({"raion_typed": []}) == f"{CH}/{NI}/{BA}"
+    assert raion({"raions": {CH: []}, "raion_typed": []}) is None
+    # область добавлена этим же запросом; убранная — вместе со своим выбором
+    f = main.settings_fields(sub, {"raions": {KY: [["Бучанський район", ""]]}, "oblasts": [KY]}, TREE)
+    assert f["oblast"] == KY and f["raion"] == f"Мена,{KY}/Бучанський район"
+    bad = [{"raions": {KY: []}}, {"raions": []}, {"raions": {CH: [["Марсіанський район", ""]]}},
+           {"raions": {CH: [[NI, "Ірпінська громада"]]}}, {"raions": {CH: [["", ""]]}}, {"raions": {CH: [[NI]]}},
+           {"raions": {CH: "x"}}, {"raions": {CH: [[NI, None]]}}, {"raion_typed": ["Київ"]}]
+    for body in bad:
+        try:
+            main.settings_fields(sub, body, TREE)
+        except ValueError as e:
+            assert str(e).startswith("bad_raion"), body
+        else:
+            raise AssertionError(body)
+    try:        # справочника нет — новое название проверить нечем
+        main.settings_fields(sub, {"raions": {CH: [[NI, ""]]}}, None)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError
+
+
+def test_raions_api(monkeypatch):
+    db = make_db()
+    token = add_device(db)
+    db.update(-1, raion=f"Мена,{CH}/{NI}/{BA}")
+    deps = make_deps(db)
+    deps.options, deps.raions = main.app_options, main.app_raions
+    trees = [TREE]
+
+    async def tree():
+        return trees[0]
+    monkeypatch.setattr(main, "region_tree", tree)
+    q = "/api/v1/raions?oblast="
+    status, _, body = call(deps, q + CH, token)
+    assert status == 200 and [r["name"] for r in body["raions"]] == [NI, "Чернігівський район", ""]
+    assert body["raions"][0]["hromadas"][0] == {"name": BA, "title": "Бахмацька"}
+    assert call(deps, q + "Марс", token)[0] == 400
+    trees[0] = None
+    assert call(deps, q + CH, token)[0] == 503
+    st = call(deps, "/api/v1/settings", token)[2]
+    assert st["raions"] == {CH: [[NI, BA]]} and st["raion_typed"] == ["Мена"]
+    assert call(deps, "/api/v1/options", token)[2]["raions"] is True
+
+
+def test_svet_from_app(monkeypatch):
+    db = make_db()
+    token = add_device(db)
+    sent = []
+
+    async def fake_send(chat_id, text):
+        sent.append(text)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+    monkeypatch.setattr(main, "db", db, raising=False)
+    monkeypatch.setattr(main, "send", fake_send)
+    monkeypatch.setattr(main, "datetime", Clock)
+    deps = make_deps(db)
+    deps.svet, deps.change = main.app_svet, main.app_change
+    day = "2026-12-18"
+
+    def put(iv, day=day):
+        return post(deps, "/api/v1/svet", token, {"day": day, "intervals": iv})
+    assert put([]) == (403, {"error": "read_only"})
+    assert call(deps, "/api/v1/power", token)[2]["edit"] is False
+    db.app_level(-1, "Телефон", "full")
+    status, body = put([["18:00", "24:00"], ["06:00", "07:30"]])
+    assert status == 200 and body["edit"] is True
+    q = body["queues"][0]
+    assert q["days"][day] == [["06:00", "07:30"], ["18:00", "24:00"]] and q["manual"] == [day] and q["main"]
+    assert put([["06:00", "07:30"], ["18:00", "24:00"]])[0] == 200      # повтор — второго сообщения нет
+    assert len(sent) == 1 and "POCO" not in sent[0] and "«Телефон»" in sent[0] and "18.12: 06:00–07:30" in sent[0]
+    assert put([])[1]["queues"][0]["days"][day] == []                   # отключений не будет
+    status, body = put(None)                                            # правка убрана — снова график источника
+    assert body["queues"][0]["days"][day] == [["09:00", "12:00"], ["18:00", "21:00"]] and not body["queues"][0]["manual"]
+    put(None)
+    assert len(sent) == 3 and "прибрано" in sent[2]
+    assert put([], "2026-12-20") == (400, {"error": "bad_day"})
+    for iv in ([["22:00", "02:00"]], [["x", "y"]], [["10:00"]], "x", [[10, 12]]):
+        assert put(iv) == (400, {"error": "bad_intervals"}), iv
+    assert post(deps, "/api/v1/svet", token, {"day": day})[0] == 400     # забыли intervals — не «убрать правку»
+    assert post(deps, "/api/v1/svet", token, "[]")[0] == 400
