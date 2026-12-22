@@ -61,6 +61,16 @@ object Push {
     /** Виды сообщений и их названия — для переключателей в «Ще». */
     val kinds: List<Pair<String, Int>> = CHANNELS.map { it.first.first to it.first.third }
 
+    /** Значок вида в списке переключателей (в названии канала Android его нет). */
+    fun icon(kind: String): String = when (kind) {
+        "clear" -> "✅"
+        "power" -> "💡"
+        "schedule" -> "📊"
+        "report" -> "📋"
+        "action" -> "🧰"
+        else -> "🚨"
+    }
+
     /** Растёт с каждым push: открытый экран по нему перечитывает данные. */
     val arrived = MutableStateFlow(0)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

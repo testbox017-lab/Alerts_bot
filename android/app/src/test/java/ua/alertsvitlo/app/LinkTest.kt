@@ -35,8 +35,8 @@ class LinkTest {
     }
 
     @Test fun versions() {
-        assertTrue(Updater.newer("1.0.10", "1.0.9"))
-        assertFalse(Updater.newer("1.0.9", "1.0.10"))
-        assertFalse(Updater.newer("1.0.9", "1.0.9"))
+        assertTrue(AppUpdate.newer("1.0.10", "1.0.9"))
+        assertFalse(AppUpdate.newer("1.0.9", "1.0.10"))
+        assertFalse(AppUpdate.newer("1.0.9", "1.0.9"))
     }
 }

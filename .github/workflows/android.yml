@@ -142,6 +142,14 @@ jobs:
           gradle -p android assembleFunnelRelease -PappVersion=$f $FCM_ARGS --stacktrace
           rm -f "$ANDROID_KEYSTORE_FILE"
           mkdir -p out funnel
+          # «Что нового» для карточки обновления в приложении: коммиты приложения после прошлого выпуска
+          notes() {  # $1 — префикс тега, $2 — номер этого выпуска
+            local last
+            last=$(git tag -l "$1[0-9]*" --sort=-v:refname | grep -vxF "$1$2" | head -1)
+            git log --no-merges -n 12 --format='• %s' ${last:+"$last.."}"$GITHUB_SHA" -- android/app/src
+          }
+          notes app-v "$v" > "out/alerts-svitlo-$v.txt"
+          notes funnel-v "$f" > "funnel/alerts-svitlo-funnel-$f.txt"
           cp android/app/build/outputs/apk/tailnet/release/app-tailnet-release.apk "out/alerts-svitlo-$v.apk"
           (cd out && sha256sum "alerts-svitlo-$v.apk" > "alerts-svitlo-$v.apk.sha256")
           cp android/app/build/outputs/apk/funnel/release/app-funnel-release.apk "funnel/alerts-svitlo-funnel-$f.apk"
