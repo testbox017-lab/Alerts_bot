@@ -23,11 +23,12 @@ object Session {
         val app = context.applicationContext
         val prefs = Prefs(app)
         val token = prefs.token
-        return Api(prefs.url, token) { rejected(app, token) }
+        return Api(prefs.url, token, Offline(Offline.dir(app.filesDir), token)) { rejected(app, token) }
     }
 
     @Synchronized
     fun link(context: Context, url: String, token: String) {
+        Offline.wipe(context.filesDir)
         Prefs(context).link(url, token)
         Push.forgetSeen(context)
         changed()
@@ -39,6 +40,7 @@ object Session {
         val prefs = Prefs(context)
         if (prefs.token != token || token.isBlank()) return
         prefs.unlink(LOST_TOKEN)
+        Offline.wipe(context.filesDir)
         Widget.wipe(context)
         changed()
     }
@@ -54,6 +56,7 @@ object Session {
         val prefs = Prefs(app)
         val old = Api(prefs.url, prefs.token)
         prefs.unlink("")
+        Offline.wipe(app.filesDir)
         Push.forgetSeen(app)
         app.getSystemService(NotificationManager::class.java).cancelAll()
         Widget.wipe(app)

@@ -553,6 +553,56 @@ def test_fcm_token_endpoint_and_feed_push(monkeypatch):
     post(deps, "/api/v1/fcm", token, {"token": None})
 
 
+def test_push_probe_only_to_asking_phone(monkeypatch):
+    """«Проверить push»: пробный push с меткой — только на этот телефон, не чаще раза в 5 с."""
+    fcm = SeqFCM("ok", "gone")
+    db = push_setup(monkeypatch, fcm)
+    token = add_device(db, name="Другий")
+    deps = make_deps(db)
+    deps.push_on, deps.push_probe = True, main.push_probe
+    body = {"id": "p1"}
+    assert post(deps, "/api/v1/push/test", token, body) == (409, {"error": "no_push"})   # FCM-токена ещё нет
+    post(deps, "/api/v1/fcm", token, {"token": "g" * 40})
+    for bad in ({}, {"id": ""}, {"id": "x" * 65}, {"id": "p", "delay": 61}, {"id": "p", "delay": "a"}, "[]"):
+        assert post(deps, "/api/v1/push/test", token, bad)[0] == 400
+    assert post(deps, "/api/v1/push/test", token, body) == (200, {"ok": True})
+    assert len(fcm.sent) == 1
+    d = fcm.sent[0]
+    assert d["probe"] == "p1" and d["test"] == "1" and d["kind"] == "alert" and "id" not in d
+    assert db.app_msgs(-1) == []                                         # в ленту проверка не попадает
+    assert post(deps, "/api/v1/push/test", token, body)[0] == 409        # «gone»: телефон пришлёт новый токен
+    assert [t for _, t in db.app_push_targets(-1)] == ["f" * 40]         # другого телефона это не касается
+
+    async def often():
+        client = TestClient(TestServer(api.make_app(deps)))
+        await client.start_server()
+        db.app_fcm(db.app_by_hash(applink.token_hash(token))["id"], "g" * 40)
+        h = {"Authorization": f"Bearer {token}"}
+        codes = [(await client.post("/api/v1/push/test", json=body, headers=h)).status for _ in range(2)]
+        await client.close()
+        return codes
+    assert asyncio.run(often()) == [200, 429]
+
+
+def test_push_probe_with_delay(monkeypatch):
+    """С паузой ответ приходит сразу, а push — потом, в фоне."""
+    fcm = SeqFCM()
+    push_setup(monkeypatch, fcm)
+    waits, real = [], asyncio.sleep
+
+    async def sleep(sec):
+        waits.append(sec)
+        await real(0)
+    monkeypatch.setattr(main.asyncio, "sleep", sleep)
+
+    async def run():
+        assert await main.push_probe({"id": 1, "chat_id": -1, "fcm": "f" * 40}, "p2", 30) == "ok"
+        assert not fcm.sent
+        await asyncio.gather(*list(main._bg_tasks))
+    asyncio.run(run())
+    assert waits[0] == 30 and fcm.sent[0]["probe"] == "p2"
+
+
 def test_test_command_pushes_as_alert(monkeypatch):
     """/test (кнопка «Тестове сповіщення») приходит и push в приложение, громким каналом."""
     db = make_db()

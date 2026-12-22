@@ -63,6 +63,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
@@ -399,10 +400,11 @@ data class Load<T>(val data: T? = null, val error: Throwable? = null, val at: Lo
 
 /**
  * Загружает данные при открытии экрана и жестом вниз; live — ещё и по приходу push и при
- * возврате в приложение, если им больше минуты. Пока грузится новое или связи нет — остаётся старое.
+ * возврате в приложение, если им больше минуты. Пока грузится новое или связи нет — остаётся старое,
+ * а на только что открытом экране — последний ответ бота, сохранённый на телефоне (кроме черновика правок).
  */
 @Composable
-fun <T> rememberLoad(key: Any, reload: Int, live: Boolean = true, load: suspend () -> T): Load<T> {
+fun <T> rememberLoad(api: Api, key: Any, reload: Int, live: Boolean = true, load: suspend (Api) -> T): Load<T> {
     var state by remember(key) { mutableStateOf(Load<T>()) }
     var again by remember(key) { mutableIntStateOf(0) }
     val pushes = if (live) Push.arrived.collectAsStateWithLifecycle().value else 0
@@ -414,8 +416,17 @@ fun <T> rememberLoad(key: Any, reload: Int, live: Boolean = true, load: suspend 
     }
     LaunchedEffect(key, reload, again, pushes) {
         state = state.copy(busy = true)
+        if (live && state.data == null) {
+            val phone = api.saved()
+            try {
+                state = state.copy(data = load(phone), at = phone.savedAt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {        // ещё не сохраняли или формат уже другой — ждём бота
+            }
+        }
         state = try {
-            val d = load()
+            val d = load(api)
             val now = System.currentTimeMillis()
             state.copy(data = d, error = null, at = now, tried = now, busy = false)
         } catch (e: CancellationException) {
@@ -437,8 +448,9 @@ fun LoadLine(s: Load<*>, modifier: Modifier = Modifier) {
         if (s.at > 0) {
             val t = java.time.Instant.ofEpochMilli(s.at).atZone(ZoneId.of("Europe/Kyiv")).toOffsetDateTime().toString()
             Text(
-                stringResource(R.string.updated_at, hm(t)) + if (s.busy) " · " + stringResource(R.string.widget_loading) else "",
+                (if (s.error != null) "⚠️ " else "") + stringResource(R.string.updated_at, hm(t)) + if (s.busy) " · " + stringResource(R.string.widget_loading) else "",
                 style = MaterialTheme.typography.bodySmall,
+                color = if (s.error != null) MaterialTheme.colorScheme.error else Color.Unspecified,
             )
         }
         s.error?.let { Text(errText(ctx, it), color = MaterialTheme.colorScheme.error) }
@@ -446,8 +458,8 @@ fun LoadLine(s: Load<*>, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun <T : Any> Loader(key: Any, reload: Int = 0, live: Boolean = true, load: suspend () -> T, content: @Composable (T) -> Unit) {
-    val s = rememberLoad(key, reload, live, load)
+fun <T : Any> Loader(api: Api, key: Any, reload: Int = 0, live: Boolean = true, load: suspend (Api) -> T, content: @Composable (T) -> Unit) {
+    val s = rememberLoad(api, key, reload, live, load)
     val body = @Composable {
         Column(Modifier.fillMaxSize()) {
             LoadLine(s, Modifier.padding(start = 12.dp, end = 12.dp, top = 4.dp))
@@ -516,7 +528,7 @@ fun JSONObject.str(name: String): String? = if (isNull(name)) null else optStrin
 
 @Composable
 fun SummaryTab(api: Api, reload: Int) {
-    Loader("summary", reload, load = { api.summary() }) { d ->
+    Loader(api, "summary", reload, load = { it.summary() }) { d ->
         val al = d.getJSONObject("alerts")
         val ctx = LocalContext.current
         Page {
@@ -546,7 +558,7 @@ fun SummaryTab(api: Api, reload: Int) {
 @Composable
 fun AlertsTab(api: Api, reload: Int) {
     var days by rememberSaveable { mutableIntStateOf(1) }
-    Loader("alerts/$days", reload, load = { api.alerts() to api.stats(days) }) { (al, st) ->
+    Loader(api, "alerts/$days", reload, load = { it.alerts() to it.stats(days) }) { (al, st) ->
         Page {
             AlertsNow(al, null)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -562,7 +574,7 @@ private val FEED_TIME = DateTimeFormatter.ofPattern("dd.MM HH:mm")
 
 @Composable
 fun FeedTab(api: Api, reload: Int) {
-    Loader("feed", reload, load = { api.messages() }) { d ->
+    Loader(api, "feed", reload, load = { it.messages() }) { d ->
         val items = d.optJSONArray("items")
         if (items == null || items.length() == 0) {
             Page { Text(stringResource(R.string.feed_empty)) }
@@ -645,7 +657,7 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onExit: () -> Unit) {
     }
 
     // Из бота — только верхняя часть; уведомления, язык и обновление работают и без связи.
-    val s = rememberLoad("more/$saved", reload) { api.me() to api.settings() }
+    val s = rememberLoad(api, "more/$saved", reload) { it.me() to it.settings() }
     val me = s.data?.first
     val full = me?.optString("level") == "full"
     LaunchedEffect(me) { me?.let { prefs.device = it.optString("device") } }
@@ -711,6 +723,7 @@ private fun PushSection(api: Api, prefs: Prefs, me: JSONObject?) {
                 res.getString(R.string.push_no_link)
             }
         },
+        probe = api::pushTest,
     )
 }
 

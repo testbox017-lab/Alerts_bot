@@ -195,6 +195,7 @@ object Push {
 
 class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
+        PushProbe.arrived(this, message.data["probe"])
         Push.show(this, message.data)
     }
 

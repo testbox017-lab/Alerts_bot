@@ -137,7 +137,7 @@ private val CLOCK = DateTimeFormatter.ofPattern("HH:mm")
 
 @Composable
 fun PowerTab(api: Api, reload: Int) {
-    Loader("power", reload, load = { api.power() }) { d ->
+    Loader(api, "power", reload, load = { it.power() }) { d ->
         val now = rememberNow()
         val queues = remember(d) { queuesOf(d) }
         Page {
@@ -247,18 +247,18 @@ fun MapTab(api: Api, reload: Int) {
                 FilterChip(selected = type == id, onClick = { type = id }, label = { Text(name) })
             }
         }
-        Loader("map/$mode/${type.takeIf { mode == MapMode.Day }}", reload, load = {
+        Loader(api, "map/$mode/${type.takeIf { mode == MapMode.Day }}", reload, load = { bot ->
             if (mode == MapMode.Day) {
                 // старый бот списка типов не знает — тогда просто карта без выбора
                 try {
-                    types = api.map24Types()
+                    types = bot.map24Types()
                 } catch (_: ApiError.NotFound) {
                 }
             }
             val bytes = when (mode) {
-                MapMode.Now -> api.map()
-                MapMode.Day -> api.map24(type)
-                MapMode.Hours -> api.mapGif()
+                MapMode.Now -> bot.map()
+                MapMode.Day -> bot.map24(type)
+                MapMode.Hours -> bot.mapGif()
             }
             runCatching {
                 ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(bytes)))
