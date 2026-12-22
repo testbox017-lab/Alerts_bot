@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS app_devices (
     created    REAL NOT NULL,
     last_seen  REAL,
     linked     INTEGER NOT NULL DEFAULT 1,
-    qr_msg     INTEGER
+    qr_msg     INTEGER,
+    via        TEXT
 );
 CREATE TABLE IF NOT EXISTS app_msgs (
     id      INTEGER PRIMARY KEY,
@@ -166,6 +167,8 @@ class DB:
             self.c.execute("ALTER TABLE app_devices ADD COLUMN linked INTEGER NOT NULL DEFAULT 1")
         if "qr_msg" not in have:
             self.c.execute("ALTER TABLE app_devices ADD COLUMN qr_msg INTEGER")
+        if "via" not in have:
+            self.c.execute("ALTER TABLE app_devices ADD COLUMN via TEXT")
         self._migrate_queues()
         self.c.commit()
 
@@ -417,7 +420,7 @@ class DB:
             f"SELECT {','.join(cols)} FROM app_devices WHERE chat_id=? ORDER BY created", (chat_id,))]
 
     def app_by_hash(self, token_hash: str) -> dict | None:
-        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen", "linked", "qr_msg")
+        cols = ("id", "chat_id", "name", "level", "fcm", "created", "last_seen", "linked", "qr_msg", "via")
         r = self.c.execute(f"SELECT {','.join(cols)} FROM app_devices WHERE token_hash=?",
                            (token_hash,)).fetchone()
         return dict(zip(cols, r)) if r else None
@@ -431,6 +434,11 @@ class DB:
     def app_qr_msg(self, chat_id: int, name: str, message_id: int):
         """Сообщение с QR-кодом устройства: удалить сразу, как телефон подключится."""
         self.c.execute("UPDATE app_devices SET qr_msg=? WHERE chat_id=? AND name=?", (message_id, chat_id, name))
+        self.c.commit()
+
+    def app_via(self, device_id: int, via: str):
+        """Как телефон подключён: net — прямо по Tailscale, web — по HTTPS-адресу Funnel."""
+        self.c.execute("UPDATE app_devices SET via=? WHERE id=?", (via, device_id))
         self.c.commit()
 
     def app_seen(self, device_id: int, ts: float):

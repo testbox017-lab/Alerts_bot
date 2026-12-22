@@ -155,7 +155,7 @@ after the last tag; a manual `app-vX.Y.Z` tag works too). Signing secrets: `ANDR
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD` (without them the release is
 skipped). The app updates itself via the "🔄 Check for updates" button.
 Push (FCM, data-only): every bot message to a linked chat is also pushed to its phones (alerts/all-clears on a
-high-priority channel, the rest on a normal one; "alerts only" filter in the app). Setup: Firebase project (Spark),
+high-priority channel; one channel per message kind, a master switch and per-kind switches in the app). Setup: Firebase project (Spark),
 Android app `ua.alertsvitlo.app`, `google-services.json` content → repo secret `GOOGLE_SERVICES_JSON`;
 service-account key → `data/fcm-key.json` on the server and `FCM_KEY_FILE=/data/fcm-key.json`.
 
@@ -166,7 +166,10 @@ installs next to the main one and talks to the bot over the public HTTPS address
 --set-path=/api/v1 http://127.0.0.1:8081/api/v1` and `API_FUNNEL_URL=https://<server>.<tailnet>.ts.net` in `.env`
 (without it the bot rejects Funnel requests with 403). For Funnel requests (header `Tailscale-Funnel-Request`,
 client IP from `X-Forwarded-For`) the bot limits 120 requests/min and 20 bad tokens/10 min per IP, and the QR
-token is single-use: the app exchanges it for a permanent one (`POST /api/v1/link`) within 10 minutes.
+token is single-use: the app exchanges it for a permanent one (`POST /api/v1/link`) within 10 minutes
+(a repeat from the same IP within a minute returns the same token). Tokens of phones linked over Tailscale are
+refused over Funnel; `API_FUNNEL_ACTIONS=0` makes Funnel phones view-only even after `/app full`.
+"Log out" in the app revokes the phone's token on the server (`POST /api/v1/logout`).
 For push, add Android app `ua.alertsvitlo.app.funnel` to the Firebase project and update `GOOGLE_SERVICES_JSON`.
 
 ## Manual run / development

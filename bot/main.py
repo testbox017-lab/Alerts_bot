@@ -130,19 +130,21 @@ fcm: push.FCM | None = None   # FCM_KEY_FILE задан и ключ прочит
 
 
 def app_feed(chat_id: int, text: str, kind: str | None = None, key: str | None = None,
-             silent: bool = False):
+             silent: bool = False, test: bool = False):
     """Сообщение бота — в ленту приложения и push на телефоны этого чата."""
     if chat_id not in app_chats:
         return
     kind = kind or applink.kind_of(text)
+    now = time.time()
     try:
-        msg_id = db.app_msg_put(chat_id, time.time(), kind, str(text), applink.MSG_KEEP)
+        msg_id = db.app_msg_put(chat_id, now, kind, str(text), applink.MSG_KEEP)
     except Exception as e:  # noqa: BLE001
         log.warning("лента приложения: %s", e)
         return
     if fcm is not None and db.app_push_targets(chat_id):
         sub = db.get(chat_id)
-        data = push.payload(msg_id, kind, str(text), sub.title if sub else None, key, silent)
+        data = push.payload(msg_id, kind, str(text), sub.title if sub else None, key, silent,
+                            ts=now, test=test)
         t = asyncio.create_task(push_out(chat_id, data))
         _bg_tasks.add(t)
         t.add_done_callback(_bg_tasks.discard)
@@ -2124,7 +2126,7 @@ async def send_test(chat_id: int, topic: int | None):
     except Exception as e:  # noqa: BLE001
         log.warning("test notification to %s: %s", chat_id, e)
         return
-    app_feed(chat_id, text, kind="alert")   # и push в приложение — как тревога (громкий канал)
+    app_feed(chat_id, text, kind="alert", test=True)   # и push в приложение — как тревога (громкий канал)
 
 
 def start_test(chat_id: int, topic: int | None):
@@ -2193,6 +2195,22 @@ def app_linked(chat_id: int, message_id: int):
     schedule_delete(chat_id, message_id, time.time())
 
 
+def app_logout(dev: dict):
+    """Телефон сам вышел из аккаунта (POST /api/v1/logout): сообщить в чат, как после /app revoke."""
+    chat_id = dev["chat_id"]
+    if not db.app_devices(chat_id):
+        app_chats.discard(chat_id)
+    log.info("телефон чата %s вышел из аккаунта", chat_id)
+    bg_send(chat_id, T(lang_of(chat_id), "app_logout", name=dev["name"]))
+
+
+def bg_send(chat_id: int, text: str):
+    """Сообщение из запроса приложения — в фоне: ответ телефону Telegram не ждёт."""
+    t = asyncio.create_task(send(chat_id, text))
+    _bg_tasks.add(t)
+    t.add_done_callback(_bg_tasks.discard)
+
+
 def resume_deletes():
     for chat_id, message_id, due in db.del_queue():
         schedule_delete(chat_id, message_id, due)
@@ -2252,7 +2270,7 @@ async def cmd_app(m: Message, command: CommandObject):
         if not n:
             return await reply(m, T(lang, "app_test_none"))
         app_chats.add(m.chat.id)
-        app_feed(m.chat.id, T(lang, "app_test_push"), kind="alert")
+        app_feed(m.chat.id, T(lang, "app_test_push"), kind="alert", test=True)
         return await reply(m, T(lang, "app_test_sent", n=n))
     if verb in ("full", "read"):
         name = applink.clean_name(rest)
@@ -2331,13 +2349,13 @@ def settings_fields(sub: Sub, body: dict) -> dict:
 
 async def app_change(sub: Sub, body: dict, device: str) -> Sub:
     """Изменение настроек из приложения: как кнопками бота, итог — сообщением в чат."""
-    fields = settings_fields(sub, body)
-    if not fields:
+    fields = {k: v for k, v in settings_fields(sub, body).items() if getattr(sub, k) != v}
+    if not fields:      # в том числе повтор уже выполненного запроса: второго сообщения нет
         return sub
     db.update(sub.chat_id, **fields)
     new = db.get(sub.chat_id)
     log.info("настройки чата %s изменены из приложения (%s): %s", sub.chat_id, device, ", ".join(body))
-    await send(sub.chat_id, T(new.lang, "app_changed", name=device) + "\n\n" + describe(new))
+    bg_send(sub.chat_id, T(new.lang, "app_changed", name=device) + "\n\n" + describe(new))
     return new
 
 
@@ -2350,6 +2368,7 @@ def api_deps() -> api.Deps:
         power_name=power_name, power_oblast=power_oblast,
         options=app_options, queues=source_queues, change=app_change, push_on=fcm is not None,
         version=config.BOT_VERSION, funnel=bool(config.API_FUNNEL_URL), linked=app_linked,
+        logout=app_logout, funnel_actions=config.API_FUNNEL_ACTIONS,
     )
 
 
