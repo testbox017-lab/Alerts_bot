@@ -256,7 +256,9 @@ docker compose up -d --force-recreate
 
 Сборка — GitHub Actions (`.github/workflows/android.yml`): на PR — debug-APK в артефактах,
 после мержа в `main` с изменениями в `android/` — подписанный APK в выпуске `app-vX.Y.Z`
-(номер — следующий после последнего тега, ручной тег `app-vX.Y.Z` тоже работает).
+и Funnel в выпуске `funnel-vX.Y.Z` с тем же номером. Номер ставит `.github/scripts/app-version.sh`: мелкое
+обновление — последняя цифра +1, крупное — поднять `X.Y` в `android/version.txt` в том же PR (выйдет `X.Y.0`);
+ручной тег `app-vX.Y.Z` тоже работает.
 Скачать APK на телефон из [Releases](https://github.com/testbox017-lab/alerts_bot/releases) и открыть;
 дальше — «Ще» → «⬆️ Оновлення застосунку»: установленная и доступная версии, размер, дата, что нового,
 ход загрузки со скоростью. Рядом с APK в выпуске лежат `.sha256` (проверка файла) и `.txt` (что нового —
