@@ -146,7 +146,7 @@ jobs:
           notes() {  # $1 — префикс тега, $2 — номер этого выпуска
             local last
             last=$(git tag -l "$1[0-9]*" --sort=-v:refname | grep -vxF "$1$2" | head -1)
-            git log --no-merges -n 12 --format='• %s' ${last:+"$last.."}"$GITHUB_SHA" -- android
+            git log --no-merges -n 12 --format='• %s' ${last:+"$last.."}"$GITHUB_SHA" -- android/app/src
           }
           notes app-v "$v" > "out/alerts-svitlo-$v.txt"
           notes funnel-v "$f" > "funnel/alerts-svitlo-funnel-$f.txt"
