@@ -31,7 +31,9 @@ object Session {
         Offline.wipe(context.filesDir)
         Prefs(context).link(url, token)
         Push.forgetSeen(context)
+        AppLock.unlock()        // подключили только что: владелец у экрана, отпечаток спросим в следующий раз
         changed()
+        Widget.changed(context.applicationContext)
     }
 
     /** Бот не принял токен. Ответ на старый токен после нового подключения не считается. */
@@ -61,6 +63,7 @@ object Session {
         Push.forgetSeen(app)
         app.getSystemService(NotificationManager::class.java).cancelAll()
         Widget.wipe(app)
+        Widgets.wipe(app)
         QuickAccess.wipe(app)
         changed()
         Push.scope.launch {

@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,6 +104,16 @@ class MainActivity : ComponentActivity() {
         linkFrom(intent)?.let { linkText.value = it }
     }
 
+    override fun onStart() {
+        super.onStart()
+        AppLock.onStart(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        AppLock.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         Widget.onAppOpen(this)
@@ -134,12 +145,19 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize()) {
                     val change by Session.changes.collectAsState()
                     val token = remember(change) { prefs.token }
-                    if (remember(change) { prefs.linked }) {
-                        // новое подключение — все экраны с нуля: в них не должно остаться чужого чата
+                    val screens = rememberSaveableStateHolder()
+                    val linked = remember(change) { prefs.linked }
+                    // без подключения закрывать нечего, а отпечаток посреди сканирования QR только помешал бы
+                    if (linked && AppLock.closed(ctx)) AppLockScreen()
+                    else if (linked) {
+                        // новое подключение — все экраны с нуля: в них не должно остаться чужого чата;
+                        // после отпечатка — то же место, что и до него
                         key(token) {
-                            MainScreen(remember { Session.api(ctx) }, prefs, pushText) {
-                                pushText.value = null
-                                Session.logout(ctx)
+                            screens.SaveableStateProvider(token.hashCode()) {
+                                MainScreen(remember { Session.api(ctx) }, prefs, pushText) {
+                                    pushText.value = null
+                                    Session.logout(ctx)
+                                }
                             }
                         }
                         if (linkText.value != null) {
@@ -646,7 +664,7 @@ fun ExitDialog(onClose: () -> Unit, onLogout: () -> Unit) {
 
 /**
  * «⚙️ Ще». Порядок разделов единый для приложений всех ботов (образец — «Монитор»): разделы бота,
- * подключение, push, отпечаток, язык, обновление приложения, выход.
+ * подключение, push, отпечаток, виджеты, язык, обновление приложения, выход.
  */
 @Composable
 fun MoreTab(api: Api, prefs: Prefs, reload: Int, onExit: () -> Unit) {
@@ -695,7 +713,9 @@ fun MoreTab(api: Api, prefs: Prefs, reload: Int, onExit: () -> Unit) {
             PushSection(api, prefs, me)
             if (Push.built) LoudSection(prefs)
             QuickAccessCard()
+            AppLockCard()
             if (full) LockSection(prefs)
+            WidgetsCard()
             OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = { askLang = true }) {
                 Text(stringResource(R.string.lang_button))
             }
