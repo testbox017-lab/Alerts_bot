@@ -93,9 +93,9 @@
     <string name="widget_not_linked">📱 Подключите телефон к боту в приложении</string>
     <string name="widget_offline">⚠ Нет связи с ботом (Tailscale?)</string>
     <string name="widget_no_alerts">🟢 Тревог нет</string>
-    <string name="widget_off">🔌 Очередь %1$s: без света до %2$s</string>
-    <string name="widget_next">💡 Очередь %1$s: отключение %2$s–%3$s</string>
-    <string name="widget_on">💡 Очередь %1$s: отключений не запланировано</string>
+    <string name="widget_off">без света до %1$s</string>
+    <string name="widget_next">откл. %1$s–%2$s</string>
+    <string name="widget_on">отключений нет</string>
     <string name="widget_title">🚨 Тревоги и 💡 свет</string>
     <string name="widget_updated">🔄 обновлено %1$s · нажмите, чтобы обновить</string>
     <string name="widget_loading">Обновление…</string>
@@ -239,4 +239,23 @@
     <string name="quick_at">на %1$s</string>
     <string name="quick_loading">%1$s, обновляю…</string>
     <string name="quick_stale">⚠️ данные за %1$s</string>
+
+    <!-- вход по отпечатку (AppLock.kt), одинаковый во всех приложениях -->
+    <string name="lock_title">🔒 Вход по отпечатку</string>
+    <string name="lock_hint">Отпечаток, лицо или PIN телефона при открытии приложения. Уведомления и виджет видны без него.</string>
+    <string name="lock_missing">Сначала включите на телефоне блокировку экрана.</string>
+    <string name="lock_confirm">Подтвердите, что это вы</string>
+    <string name="lock_prompt">Подтвердите, что это вы, чтобы открыть приложение</string>
+    <string name="lock_open">Открыть</string>
+
+    <!-- раздел «Виджеты» (WidgetCard.kt), одинаковый во всех приложениях -->
+    <string name="widgets_title">🧩 Виджеты</string>
+    <string name="widgets_add">➕ Виджет на главный экран</string>
+    <string name="widgets_hint">Виджетов может быть несколько, у каждого свои тревоги и очереди: нажмите на виджет в этом списке. Если кнопка не сработала: долгое нажатие на главном экране → «Виджеты» (на Xiaomi и POCO внизу списка, «Android-виджеты»).</string>
+    <string name="widgets_setup">Настройка виджета</string>
+    <string name="widgets_connect">📱 Подключите телефон к боту в приложении</string>
+    <string name="widget_show_alerts">🚨 Тревоги</string>
+    <string name="widget_show_power">💡 Свет</string>
+    <string name="widget_queues">Очереди в виджете</string>
+    <string name="widget_all_queues">Все очереди чата</string>
 </resources>

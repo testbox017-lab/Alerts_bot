@@ -93,9 +93,9 @@
     <string name="widget_not_linked">📱 Підключіть телефон до бота в застосунку</string>
     <string name="widget_offline">⚠ Немає зв\'язку з ботом (Tailscale?)</string>
     <string name="widget_no_alerts">🟢 Тривог немає</string>
-    <string name="widget_off">🔌 Черга %1$s: без світла до %2$s</string>
-    <string name="widget_next">💡 Черга %1$s: відключення %2$s–%3$s</string>
-    <string name="widget_on">💡 Черга %1$s: відключень не заплановано</string>
+    <string name="widget_off">без світла до %1$s</string>
+    <string name="widget_next">відкл. %1$s–%2$s</string>
+    <string name="widget_on">відключень немає</string>
     <string name="widget_title">🚨 Тривоги і 💡 світло</string>
     <string name="widget_updated">🔄 оновлено %1$s · натисніть, щоб оновити</string>
     <string name="widget_loading">Оновлення…</string>
@@ -239,4 +239,23 @@
     <string name="quick_at">станом на %1$s</string>
     <string name="quick_loading">%1$s, оновлюю…</string>
     <string name="quick_stale">⚠️ дані за %1$s</string>
+
+    <!-- вход по отпечатку (AppLock.kt), одинаковый во всех приложениях -->
+    <string name="lock_title">🔒 Вхід за відбитком</string>
+    <string name="lock_hint">Відбиток, обличчя або PIN телефону під час відкриття застосунку. Сповіщення й віджет видно без нього.</string>
+    <string name="lock_missing">Спершу ввімкніть на телефоні блокування екрана.</string>
+    <string name="lock_confirm">Підтвердіть, що це ви</string>
+    <string name="lock_prompt">Підтвердіть, що це ви, щоб відкрити застосунок</string>
+    <string name="lock_open">Відкрити</string>
+
+    <!-- раздел «Виджеты» (WidgetCard.kt), одинаковый во всех приложениях -->
+    <string name="widgets_title">🧩 Віджети</string>
+    <string name="widgets_add">➕ Віджет на головний екран</string>
+    <string name="widgets_hint">Віджетів може бути кілька, у кожного свої тривоги й черги: натисніть на віджет у цьому списку. Якщо кнопка не спрацювала: довге натискання на головному екрані → «Віджети» (на Xiaomi і POCO внизу списку, «Android-віджети»).</string>
+    <string name="widgets_setup">Налаштування віджета</string>
+    <string name="widgets_connect">📱 Підключіть телефон до бота в застосунку</string>
+    <string name="widget_show_alerts">🚨 Тривоги</string>
+    <string name="widget_show_power">💡 Світло</string>
+    <string name="widget_queues">Черги у віджеті</string>
+    <string name="widget_all_queues">Усі черги чату</string>
 </resources>

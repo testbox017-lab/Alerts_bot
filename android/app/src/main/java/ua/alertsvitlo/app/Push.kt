@@ -39,6 +39,7 @@ class App : Application() {
  * Push от бота (FCM, только data). Каждое сообщение бота в чат приходит с видом kind —
  * у каждого вида свой канал (звук и важность настраиваются в Android по видам).
  * key — ключ тревоги: відбій с тем же key заменяет уведомление о тревоге.
+ * Уведомления одного вида собраны в шторке под одной строкой (NoteGroup).
  * silent=1 — тихие часы чата: без звука. Виды, выключенные в «Ще», не показываются (кроме test=1).
  * «Громкая тревога» (выключена, пока её не включат в «Ще») — свой канал со звуком будильника.
  * Нажатие открывает экран по виду. В фоне приложение ничего не опрашивает — только принимает push.
@@ -200,7 +201,7 @@ object Push {
         if (key.isNotBlank() && num != null && !inOrder(context, key, num)) return
         if (!prefs.pushOn || (kind in prefs.kindsOff && data["test"] != "1")) {
             // відбої выключены, а тревога в шторке уже закончилась — просто убираем её
-            if (key.isNotBlank()) context.getSystemService(NotificationManager::class.java).cancel(key, 0)
+            if (key.isNotBlank()) NoteGroup.cancel(context, key, 0)
             return
         }
         if (context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
@@ -217,6 +218,7 @@ object Push {
                 .putExtra(EXTRA_KIND, kind),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val group = CHANNELS.firstOrNull { it.first.first == kind } ?: CHANNELS.first()
         val loud = isLoud(kind, data["silent"] == "1", prefs.loud)
         val n = NotificationCompat.Builder(context, if (loud) CH_LOUD else channelOf(kind))
             .setCategory(if (loud) NotificationCompat.CATEGORY_ALARM else null)
@@ -226,13 +228,21 @@ object Push {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(open)
             .setAutoCancel(true)
+            .setGroup(group.first.first)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setSilent(data["silent"] == "1")
             .setWhen(data["ts"]?.toLongOrNull()?.times(1000) ?: System.currentTimeMillis())
             .setShowWhen(true)
             .build()
-        val nm = context.getSystemService(NotificationManager::class.java)
+        val all = PendingIntent.getActivity(
+            context, 0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val groupTitle = "${icon(kind)} ${context.getString(group.first.third)}"
         // тревога и її відбій — одно место в шторке (тег = ключ тревоги): відбій заменяет тревогу
-        if (key.isNotBlank()) nm.notify(key, 0, n) else nm.notify(id, n)
+        if (key.isNotBlank()) NoteGroup.show(context, key, 0, n, R.drawable.ic_notify, groupTitle, all)
+        else NoteGroup.show(context, null, id, n, R.drawable.ic_notify, groupTitle, all)
     }
 }
 
