@@ -37,20 +37,25 @@ public sealed class FakeBot : IDisposable
         {
             HttpListenerContext c;
             try { c = await _http.GetContextAsync(); } catch (Exception) { return; }
-            var path = c.Request.HttpMethod + " " + c.Request.RawUrl!.Replace("/api/v1", "");
-            if (Brand.Query != "") path = path.Replace("?" + Brand.Query, "").Replace("&" + Brand.Query, "");
-            using (var r = new StreamReader(c.Request.InputStream)) LastBody = await r.ReadToEndAsync();
-            lock (Requests) Requests.Add(path);
-            LastAuth = c.Request.Headers["Authorization"];
-            var (code, body) = Answer(path);
-            c.Response.StatusCode = code;
-            if (code is 301 or 302) c.Response.Headers["Location"] = body;
-            var b = Encoding.UTF8.GetBytes(body);
-            if (Image?.Invoke(path) is { } image) (b, c.Response.StatusCode) = (image, 200);
-            c.Response.ContentLength64 = b.Length;
-            await c.Response.OutputStream.WriteAsync(b);
-            c.Response.Close();
+            _ = Task.Run(() => Reply(c));   // долгий ответ не держит остальные
         }
+    }
+
+    private async Task Reply(HttpListenerContext c)
+    {
+        var path = c.Request.HttpMethod + " " + c.Request.RawUrl!.Replace("/api/v1", "");
+        if (Brand.Query != "") path = path.Replace("?" + Brand.Query, "").Replace("&" + Brand.Query, "");
+        using (var r = new StreamReader(c.Request.InputStream)) LastBody = await r.ReadToEndAsync();
+        lock (Requests) Requests.Add(path);   // после тела: тест, увидевший запрос, увидит и его
+        LastAuth = c.Request.Headers["Authorization"];
+        var (code, body) = Answer(path);
+        c.Response.StatusCode = code;
+        if (code is 301 or 302) c.Response.Headers["Location"] = body;
+        var b = Encoding.UTF8.GetBytes(body);
+        if (Image?.Invoke(path) is { } image) (b, c.Response.StatusCode) = (image, 200);
+        c.Response.ContentLength64 = b.Length;
+        await c.Response.OutputStream.WriteAsync(b);
+        c.Response.Close();
     }
 
     public void Dispose() => _http.Close();

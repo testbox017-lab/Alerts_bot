@@ -30,7 +30,7 @@ internal static class Own
         new(5, Now - 60, false, "🚨 Воздушная тревога: 🔴 вся область", "Черниговская область\nИсточник: alerts.in.ua", "alert", Key: "ч|ч|air"),
     ];
 
-    private static byte[] File(string name) => System.IO.File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "data", name));
+    private static byte[] File(string name) => System.IO.File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, "pics", name));
 
     public static byte[]? Image(string request) =>
         request.StartsWith("GET /map24.png") ? File("map24.png") : request.StartsWith("GET /map.png") ? File("map.png") : request.StartsWith("GET /map.gif") ? File("map.gif") : null;

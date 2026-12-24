@@ -117,7 +117,7 @@ public static class Ui
     }
 
     /// <summary>Поле с текстом забирает колесо мыши себе — отдать его странице.</summary>
-    private static void PassWheel(UIElement e) => e.PreviewMouseWheel += (_, a) =>
+    public static void PassWheel(UIElement e) => e.PreviewMouseWheel += (_, a) =>
     {
         if (a.Handled || VisualTreeHelper.GetParent(e) is not UIElement parent) return;
         a.Handled = true;

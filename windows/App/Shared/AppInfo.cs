@@ -11,8 +11,8 @@ public static class AppInfo
 
     public const string Title = Brand.Title;
 
-    /// <summary>Значок из ресурсов этого .exe.</summary>
-    public static Uri Icon { get; } = new($"pack://application:,,,/{Brand.Exe};component/icon.ico");
+    /// <summary>Значок из ресурсов этого .exe. Не поле: адреса pack:// понятны только после запуска WPF.</summary>
+    public static Uri Icon => new($"pack://application:,,,/{Brand.Exe};component/icon.ico");
 
     public static string Version { get; } =
         typeof(AppInfo).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "?";

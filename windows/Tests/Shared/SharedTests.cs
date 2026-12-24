@@ -204,15 +204,14 @@ public class NoteTests
     }
 
     [Fact]
-    public async Task BusyFileIsNotTakenForEmpty()   // антивирус держит файл: история не должна стереться
+    public void BusyFileIsNotTakenForEmpty()   // антивирус держит файл: история не должна стереться
     {
         using var dir = new TempDir();
         new NoteStore(dir.File("notes.json")).Add([N(1)]);
         var hold = new FileStream(dir.File("notes.json"), FileMode.Open, FileAccess.ReadWrite, FileShare.None);
-        var read = Task.Run(() => new NoteStore(dir.File("notes.json")).All);
-        await Task.Delay(300);
-        hold.Dispose();
-        Assert.Single(await read);
+        // отдельный поток, а не Task.Delay: общий пул при нагрузке отпустил бы файл слишком поздно
+        new Thread(() => { Thread.Sleep(300); hold.Dispose(); }).Start();
+        Assert.Single(new NoteStore(dir.File("notes.json")).All);
     }
 }
 
