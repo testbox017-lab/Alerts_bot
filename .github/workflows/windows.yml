@@ -197,8 +197,8 @@ jobs:
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
           Add-Type -Namespace Win -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);'
           # Velopack спрашивает, поставить ли .NET: снять окно и нажать кнопку
-          function Upgrade($button, $shot) {
-            $u = Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selfupdate', "$env:RUNNER_TEMP\update.txt" -PassThru
+          function Upgrade($button, $shot, $start) {
+            $u = Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList $start -PassThru
             if (-not $u.WaitForExit(90000)) { Write-Warning 'Обновление не закончилось' }
             Start-Sleep 8
             $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -219,13 +219,13 @@ jobs:
             Start-Sleep 5
           }
           # отказ: открывается прежняя версия, она цела
-          Upgrade 'Cancel' 'update-dotnet-no'
+          Upgrade 'Cancel' 'update-dotnet-no' ('--selfupdate', "$env:RUNNER_TEMP\update.txt")
           if (HasDotnet) { throw '.NET поставился после отказа' }
           if (-not (Get-Process $env:APP_EXE -ErrorAction SilentlyContinue)) { throw 'После отказа прежняя версия не открылась' }
           Get-Process $env:APP_EXE | Stop-Process -Force
           if (-not (Test-Path "$dir\current\coreclr.dll")) { throw 'После отказа прежняя версия испорчена' }
-          # согласие
-          Upgrade 'Install' 'update-dotnet-yes'
+          # скачанное обновление Velopack предлагает снова при следующем запуске: согласие
+          Upgrade 'Install' 'update-dotnet-yes' '--tray'
           if (-not (HasDotnet)) { Write-Warning '.NET после обновления не появился' }
           Stop-Process $web
           Get-Content "$env:RUNNER_TEMP\update.txt" -Encoding utf8
