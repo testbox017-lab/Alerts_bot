@@ -108,9 +108,13 @@ jobs:
             foreach ($a in $apps | Sort-Object { -not $_.BundleCachePath }) {
               "Удаляю $($a.DisplayName)"
               if ($a.BundleCachePath) { Start-Process $a.BundleCachePath -ArgumentList '/uninstall', '/quiet', '/norestart' -Wait }
-              elseif ($a.PSChildName -like '{*') { Start-Process msiexec -ArgumentList '/x', $a.PSChildName, '/qn', '/norestart' -Wait }
+              elseif ($a.PSChildName -like '{*') {   # часть Visual Studio: без IGNOREDEPENDENCIES не удаляется, и установщик .NET считает, что он уже есть
+                $m = Start-Process msiexec -ArgumentList '/x', $a.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL' -Wait -PassThru
+                "  $($a.PSChildName): код $($m.ExitCode)"
+              }
             }
             $shared = "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App"
+            # поставленное без установщика (setup-dotnet)
             Get-ChildItem $shared -Filter '10.*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
             if (HasDotnet) { throw '.NET 10 не убрался' }
           }
@@ -132,7 +136,7 @@ jobs:
           }
           Start-Process (Get-ChildItem "test\$env:APP_EXE-Setup-0.0.1.exe").FullName
           Start-Sleep 4; Shot 1
-          foreach ($i in 2, 3, 4) { [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Shot $i }
+          foreach ($i in 2, 3) { [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Shot $i }
           Get-Process "$env:APP_EXE-Setup*" | Stop-Process -Force
       - name: Установка мастером и самопроверка
         if: ${{ !cancelled() }}
