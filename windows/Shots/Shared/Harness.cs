@@ -158,7 +158,7 @@ internal static class Harness
         (Hello.State, Hello.Request, MainWindow.LockAfter) = (state, request, after);
     }
 
-    /// <summary>Новое сообщение не сбрасывает прокрутку истории.</summary>
+    /// <summary>История: новые внизу и видны сразу; новое сообщение не сбивает место, если читают старые.</summary>
     private static void KeepsPlace(Shell shell, MainWindow w)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -167,6 +167,12 @@ internal static class Harness
         w.Go("notes");
         Wait(w);
         var scroll = Find<ScrollViewer>((DependencyObject)w.Page!)!;
+        bool AtEnd() => scroll.ScrollableHeight > 0 && Math.Abs(scroll.VerticalOffset - scroll.ScrollableHeight) <= 1;
+        ButtonBase Card(string name) => Button(scroll, name)!;
+        double Top(string name) => Card(name).TranslatePoint(default, scroll).Y;
+        if (!AtEnd()) Failed.Add($"История открылась не на новых: {scroll.VerticalOffset} из {scroll.ScrollableHeight}");
+        if (All<ButtonBase>(scroll).Last() != Card(shell.Notes.All[0].Head)) Failed.Add("Последнее сообщение истории — не внизу");
+        Shot(w, "notes-long");
         scroll.ScrollToVerticalOffset(700);
         Wait(w);
         var was = scroll.Content;
@@ -176,6 +182,23 @@ internal static class Harness
         w.Auto();
         Wait(w);
         if (scroll.Content == was || Math.Abs(scroll.VerticalOffset - 700) > 1) Failed.Add($"Прокрутка истории сбилась: {scroll.VerticalOffset}");
+        scroll.ScrollToEnd();
+        Wait(w);
+        shell.Notes.Add([new(2001, now + 2, cat, "Ещё новее")]);
+        w.Auto();
+        Wait(w);
+        if (!AtEnd() || Top("Ещё новее") > scroll.ViewportHeight) Failed.Add("Читали последние, а новое сообщение не показалось");
+        // история полна: новое вытесняет самое старое сверху
+        shell.Notes.Add(Enumerable.Range(3000, 300).Select(i => new Note(i, now + i, cat, "Сообщение " + i)));
+        w.Auto();
+        Wait(w);
+        scroll.ScrollToVerticalOffset(5000);
+        Wait(w);
+        var (name, top) = ("Сообщение 3100", Top("Сообщение 3100"));
+        shell.Notes.Add(Enumerable.Range(4000, 5).Select(i => new Note(i, now + i, cat, "Сообщение " + i)));
+        w.Auto();
+        Wait(w);
+        if (Math.Abs(Top(name) - top) > 1) Failed.Add($"Полная история сдвинулась: {top} → {Top(name)}");
     }
 
     // ---------- руки и глаза ----------
