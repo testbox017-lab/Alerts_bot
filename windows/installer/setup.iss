@@ -260,7 +260,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
-  Dir, Log: String;
+  Dir, LogFile: String;
 begin
   Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   Result := DirProblem(Dir);
@@ -273,12 +273,12 @@ begin
   WizardForm.PreparingLabel.Visible := True;
   WizardForm.Refresh;
   ExtractTemporaryFile('velopack-setup.exe');
-  Log := ExpandConstant('{%TEMP}\{#Exe}-setup.log');
-  if not Exec(ExpandConstant('{tmp}\velopack-setup.exe'), '--silent --log "' + Log + '" --installto "' + Dir + '"', '',
+  LogFile := ExpandConstant('{%TEMP}\{#Exe}-setup.log');
+  if not Exec(ExpandConstant('{tmp}\velopack-setup.exe'), '--silent --log "' + LogFile + '" --installto "' + Dir + '"', '',
     SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
     Result := 'Установщик не запустился: ' + SysErrorMessage(Code)
   else if (Code <> 0) or not IsOurs(Dir) then
-    Result := 'Установка не удалась (код ' + IntToStr(Code) + '). Подробности: ' + Log;
+    Result := 'Установка не удалась (код ' + IntToStr(Code) + '). Подробности: ' + LogFile;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
