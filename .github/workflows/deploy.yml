@@ -3,9 +3,11 @@ name: Test, build & deploy
 on:
   push:
     branches: [main]
-    paths-ignore: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh"]   # приложение собирает android.yml
+    paths-ignore: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh",
+                   "windows/**", ".github/workflows/windows.yml", ".github/scripts/win-*"]   # приложения собирают android.yml и windows.yml
   pull_request:
-    paths-ignore: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh"]
+    paths-ignore: ["android/**", ".github/workflows/android.yml", ".github/scripts/fcm-args.sh",
+                   "windows/**", ".github/workflows/windows.yml", ".github/scripts/win-*"]
   workflow_dispatch:
 
 env:

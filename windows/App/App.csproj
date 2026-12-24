@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- своё у каждого приложения: то же, что Brand.Exe и Brand.Title -->
+    <AssemblyName>Alerts</AssemblyName>
+    <Product>Тревоги</Product>
+  </PropertyGroup>
+  <Import Project="Shared/App.props" />
+</Project>

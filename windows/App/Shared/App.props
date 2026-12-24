@@ -1,0 +1,32 @@
+<Project>
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <!-- версия Windows в TargetFramework открывает WinRT: уведомления и Windows Hello -->
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RootNamespace>BotApp.Win</RootNamespace>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>   <!-- только ради значка в трее (NotifyIcon) -->
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>   <!-- сборка и на Linux -->
+    <ApplicationIcon>icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <StartupObject>BotApp.Win.Program</StartupObject>
+    <SatelliteResourceLanguages>ru</SatelliteResourceLanguages>
+    <Version>0.0.1</Version>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <NoWarn>$(NoWarn);WPF0001;WFO0003</NoWarn>   <!-- ThemeMode помечен как пробный; DPI задан в манифесте -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- App.xaml — обычная страница, а не ApplicationDefinition: Main свой, Velopack должен отработать до запуска WPF -->
+    <Content Include="icon.png" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="icon.ico" />
+    <!-- одинаковые имена у WPF и WinForms: WinForms — только полным именем -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+    <PackageReference Include="Velopack" Version="1.2.161" />
+    <ProjectReference Include="../Core/Core.csproj" />
+  </ItemGroup>
+</Project>

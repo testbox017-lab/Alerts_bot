@@ -1,4 +1,4 @@
-"""HTTP API для Android-приложения.
+"""HTTP API для приложений (Android и Windows).
 
 Работает в том же процессе, что и бот (aiohttp), и включается только переменной
 API_PORT. Наружу порт не открывается: контейнер слушает его на 127.0.0.1 сервера,
@@ -22,6 +22,7 @@ LINK_TTL секунд после /app add; токен телефона, подк
 кэш графиков в базе, журнал тревог. Новых запросов к источникам API не делает.
 """
 
+import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -45,6 +46,10 @@ PROBE_EVERY = 5          # проверка push из приложения — �
 PROBE_DELAY_MAX = 60     # отложенная проверка (успеть заблокировать телефон), с
 PUBLIC_RATE = 120        # запросов в минуту с одного адреса через Funnel — дальше 429
 FUNNEL_HEADER = "Tailscale-Funnel-Request"
+EVENTS_PAGE = 50         # сообщений в одном ответе /events
+EVENTS_WAIT_MAX = 25     # столько секунд /events может ждать новое сообщение, с
+EVENTS_STEP = 1.0        # как часто при этом смотреть в базу, с
+STOP_WAIT = 2.0          # остановка бота не ждёт таких запросов дольше, с
 TRACK_MAX = 5000         # сколько адресов помнить для ограничений (защита памяти)
 
 
@@ -350,6 +355,40 @@ async def h_messages(request: web.Request):
     return web.json_response({"items": deps.db.app_msgs(request["sub"].chat_id, after, limit)})
 
 
+def event_item(m: dict) -> dict:
+    head, _, rest = m["text"].strip().partition("\n")
+    return {"id": m["id"], "ts": m["ts"], "cat": m["kind"] or "alert", "head": head, "text": rest.strip(),
+            "key": m["key"] or "", "silent": m["silent"]}
+
+
+async def h_events(request: web.Request):
+    """Лента для приложения на ПК: у Windows нет push, приложение спрашивает само. Сообщения новее after по
+    возрастанию номера; без after — только номер последнего. wait — сколько секунд ждать, пока новое не появится:
+    так тревога приходит на ПК почти сразу, а не через полминуты. after больше последнего (базу завели заново) —
+    reset: приложение начинает с last."""
+    deps: Deps = request.app[DEPS]
+    dev = request["device"]
+    try:
+        after = int(request.query["after"]) if "after" in request.query else None
+        wait = min(EVENTS_WAIT_MAX, max(0, int(request.query.get("wait", "0"))))
+    except ValueError:
+        return _err(400, "bad_params")
+    chat = dev["chat_id"]
+    last = deps.db.app_last_msg(chat)
+    if after is None or after < 0 or after > last:
+        return web.json_response({"events": [], "last": last, "more": False, "reset": after is not None})
+    until = time.monotonic() + wait
+    while last <= after and time.monotonic() < until:
+        await asyncio.sleep(EVENTS_STEP)
+        if deps.db.app_by_hash(applink.token_hash(request["token"])) is None:
+            return _err(401, "bad_token")       # пока ждали, ПК отключили
+        last = deps.db.app_last_msg(chat)
+    rows = deps.db.app_events(chat, after, EVENTS_PAGE + 1)
+    page = rows[:EVENTS_PAGE]
+    return web.json_response({"events": [event_item(m) for m in page], "last": max(last, after),
+                              "more": len(rows) > EVENTS_PAGE, "reset": False})
+
+
 async def h_options(request: web.Request):
     return web.json_response(request.app[DEPS].options(request["sub"].lang))
 
@@ -526,6 +565,7 @@ def make_app(deps: Deps) -> web.Application:
     app.router.add_get("/api/v1/raions", h_raions)
     app.router.add_post("/api/v1/svet", h_svet_post)
     app.router.add_get("/api/v1/messages", h_messages)
+    app.router.add_get("/api/v1/events", h_events)
     app.router.add_get("/api/v1/map.png", h_map)
     app.router.add_get("/api/v1/map24.png", h_map24)
     app.router.add_get("/api/v1/map24/types", h_map24_types)
@@ -534,7 +574,7 @@ def make_app(deps: Deps) -> web.Application:
 
 
 async def start(deps: Deps, host: str, port: int) -> web.AppRunner:
-    runner = web.AppRunner(make_app(deps), access_log=None)   # токены в лог не пишем
+    runner = web.AppRunner(make_app(deps), access_log=None, shutdown_timeout=STOP_WAIT)   # токены в лог не пишем
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
     log.info("API приложения слушает %s:%s", host, port)

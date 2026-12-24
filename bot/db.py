@@ -74,7 +74,9 @@ CREATE TABLE IF NOT EXISTS app_msgs (
     chat_id INTEGER NOT NULL,
     ts      REAL NOT NULL,
     kind    TEXT,
-    text    TEXT NOT NULL
+    text    TEXT NOT NULL,
+    key     TEXT,
+    silent  INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS app_msgs_chat ON app_msgs(chat_id, id);
 """
@@ -169,6 +171,11 @@ class DB:
             self.c.execute("ALTER TABLE app_devices ADD COLUMN qr_msg INTEGER")
         if "via" not in have:
             self.c.execute("ALTER TABLE app_devices ADD COLUMN via TEXT")
+        have = {r[1] for r in self.c.execute("PRAGMA table_info(app_msgs)")}
+        if "key" not in have:       # ключ тревоги и тихие часы — для уведомлений на ПК (/events)
+            self.c.execute("ALTER TABLE app_msgs ADD COLUMN key TEXT")
+        if "silent" not in have:
+            self.c.execute("ALTER TABLE app_msgs ADD COLUMN silent INTEGER NOT NULL DEFAULT 0")
         self._migrate_queues()
         self.c.commit()
 
@@ -468,16 +475,27 @@ class DB:
     def app_chats(self) -> set[int]:
         return {c for (c,) in self.c.execute("SELECT DISTINCT chat_id FROM app_devices")}
 
-    def app_msg_put(self, chat_id: int, ts: float, kind: str, text: str, keep: int) -> int:
+    def app_msg_put(self, chat_id: int, ts: float, kind: str, text: str, keep: int,
+                    key: str | None = None, silent: bool = False) -> int:
         """-> id сообщения (по нему push открывает его в приложении)."""
-        cur = self.c.execute("INSERT INTO app_msgs(chat_id,ts,kind,text) VALUES(?,?,?,?)",
-                             (chat_id, ts, kind, text))
+        cur = self.c.execute("INSERT INTO app_msgs(chat_id,ts,kind,text,key,silent) VALUES(?,?,?,?,?,?)",
+                             (chat_id, ts, kind, text, key, int(silent)))
         msg_id = cur.lastrowid
         self.c.execute("DELETE FROM app_msgs WHERE chat_id=? AND id NOT IN "
                        "(SELECT id FROM app_msgs WHERE chat_id=? ORDER BY id DESC LIMIT ?)",
                        (chat_id, chat_id, keep))
         self.c.commit()
         return msg_id
+
+    def app_events(self, chat_id: int, after: int, limit: int) -> list[dict]:
+        """Сообщения чата новее after, от старых к новым, с ключом тревоги и признаком «без звука»."""
+        return [{"id": i, "ts": ts, "kind": k, "text": t, "key": key, "silent": bool(s)}
+                for i, ts, k, t, key, s in self.c.execute(
+                    "SELECT id,ts,kind,text,key,silent FROM app_msgs WHERE chat_id=? AND id>? ORDER BY id LIMIT ?",
+                    (chat_id, after, limit))]
+
+    def app_last_msg(self, chat_id: int) -> int:
+        return self.c.execute("SELECT COALESCE(MAX(id),0) FROM app_msgs WHERE chat_id=?", (chat_id,)).fetchone()[0]
 
     def app_msgs(self, chat_id: int, after: int = 0, limit: int = 100) -> list[dict]:
         """Сообщения чата новее after, от новых к старым."""
