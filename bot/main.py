@@ -149,7 +149,7 @@ def app_feed(chat_id: int, text: str, kind: str | None = None, key: str | None =
     kind = kind or applink.kind_of(text)
     now = time.time()
     try:
-        msg_id = db.app_msg_put(chat_id, now, kind, str(text), applink.MSG_KEEP)
+        msg_id = db.app_msg_put(chat_id, now, kind, str(text), applink.MSG_KEEP, key, silent)
     except Exception as e:  # noqa: BLE001
         log.warning("лента приложения: %s", e)
         return

@@ -346,6 +346,13 @@ Push уходит до отправки в Telegram и не ждёт её, пр�
 `FCM_KEY_FILE=/data/fcm-key.json`, затем `docker compose up -d --force-recreate`. Токен Google бот
 получает сам (JWT RS256, пакет `cryptography`), без google-auth.
 
+## Приложение для Windows
+
+Те же тревоги, свет, карта и настройки чата на ПК и уведомления Windows о каждом сообщении бота, пока ПК включён. Скачать:
+[Alerts-Setup.exe](https://github.com/testbox017-lab/alerts_bot/releases/download/win-latest/Alerts-Setup.exe), подключить —
+`/app add ПК` и «📋 Вставить ссылку». Код и подробности — [windows/README.md](windows/README.md). Боту нужны `API_PORT` и
+`API_FUNNEL_URL` (см. выше); новые сообщения приложение берёт из `GET /api/v1/events?after=<номер>&wait=<до 25 с>`.
+
 ## Сколько пользователей выдержит
 
 Рассылка идёт параллельно, но не быстрее `SEND_RATE` сообщений в секунду

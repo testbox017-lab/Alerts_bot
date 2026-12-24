@@ -178,6 +178,13 @@ refused over Funnel; `API_FUNNEL_ACTIONS=0` makes Funnel phones view-only even a
 "Log out" in the app revokes the phone's token on the server (`POST /api/v1/logout`).
 For push, add Android app `ua.alertsvitlo.app.funnel` to the Firebase project and update `GOOGLE_SERVICES_JSON`.
 
+## Windows app
+
+The same alerts, power schedules, map and chat settings on a PC, plus Windows notifications for every bot message while the PC is
+on (Russian UI). Download [Alerts-Setup.exe](https://github.com/testbox017-lab/alerts_bot/releases/download/win-latest/Alerts-Setup.exe),
+link it with `/app add PC` and "Paste link". Code (C#, WPF, .NET 10) and details: [windows/README.md](windows/README.md). The bot
+needs `API_PORT` and `API_FUNNEL_URL`; the app long-polls `GET /api/v1/events?after=<id>&wait=<up to 25 s>`.
+
 ## Manual run / development
 
 ```bash

@@ -1,0 +1,255 @@
+name: windows
+
+# Приложение для ПК (папка windows/): C#, WPF, установщик Velopack.
+# На PR — тесты, снимки экранов, сборка установщика (мастер Inno Setup, внутри Velopack),
+# установка, самопроверка установленного, обновление пакетом изменений и удаление.
+# После мержа в main (если менялась windows/) — то же и выпуск: win-vX.Y.Z (номер — .github/scripts/win-version.sh) и
+# постоянный win-latest, откуда приложение берёт обновления. Оба — prerelease: по «Latest» обновляется Android.
+on:
+  push:
+    branches: [main]
+    paths: ["windows/**", ".github/workflows/windows.yml", ".github/scripts/win-*"]
+  pull_request:
+    paths: ["windows/**", ".github/workflows/windows.yml", ".github/scripts/win-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "true"
+  PYTHONUTF8: "1"
+  # Имена этого приложения: те же, что в windows/Core/Brand.cs. Остальное в файле одинаково во всех приложениях ботов.
+  APP_TITLE: Тревоги
+  APP_EXE: Alerts
+  PACK_ID: Lab.Alerts
+  DATA_NAME: LabAlerts
+  SCHEME: alertspc
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      done: ${{ steps.ver.outputs.done }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # теги win-v* — для номера версии и «Что нового»
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - name: Тесты логики
+        run: dotnet test windows/Tests -c Release
+      - name: Снимки экранов с поддельным ботом
+        timeout-minutes: 6
+        run: |
+          dotnet build windows/Shots -c Release -o "$env:RUNNER_TEMP\shots-bin"
+          if ($LASTEXITCODE) { exit 1 }
+          & "$env:RUNNER_TEMP\shots-bin\Shots.exe" "$env:RUNNER_TEMP\shots"
+          exit $LASTEXITCODE
+      # Дальше — и при ошибке в снимках: за один прогон видно всё сразу. Выпуска без зелёного build не будет.
+      - name: Номер версии
+        id: ver
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/scripts/win-version.sh | tee -a "$GITHUB_OUTPUT"
+      - name: Установщик
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          last=$(git tag -l 'win-v[0-9]*' --sort=-v:refname | grep -vxF "win-v$VERSION" | head -1 || true)
+          if [ -n "$last" ]; then git log --no-merges -n 12 --format='• %s' "$last..HEAD" -- windows > notes.md
+          else echo "• Первый выпуск" > notes.md; fi
+          dotnet tool install -g vpk --version 1.2.161
+          # zstd.exe внутри vpk не открывает файлы с русскими именами (в пакете есть «Название_ExecutionStub.exe»): нужна UTF-8 в манифесте
+          zstd=$(find ~/.dotnet/tools/.store/vpk -path '*vendor/zstd.exe' | head -1)
+          mt=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/"*/x64/mt.exe | tail -1)
+          MSYS2_ARG_CONV_EXCL='*' "$mt" -nologo -manifest 'windows\installer\utf8.manifest' "-outputresource:$(cygpath -wa "$zstd");#1"
+          "$zstd" --version
+          ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
+          [ -f "$ISCC" ] || choco install innosetup --version 6.7.1 -y --no-progress
+          pub() { dotnet publish windows/App -c Release -r win-x64 --self-contained -o "publish-$1" -p:Version="$1"; }
+          pack() {   # $1 — номер, $2 — куда. Лежит там прежний полный пакет — vpk соберёт и пакет изменений
+            vpk pack --packId "$PACK_ID" --packVersion "$1" --packDir "publish-$1" --mainExe "$APP_EXE.exe" \
+              --packTitle "$APP_TITLE" --packAuthors "testbox017-lab" --icon windows/App/icon.ico \
+              --releaseNotes notes.md --noPortable --outputDir "$2"
+          }
+          wizard() {   # $1 — номер, $2 — папка пакета. Мастер с выбором папки и ярлыков
+            MSYS2_ARG_CONV_EXCL='*' "$ISCC" /Q "/DVersion=$1" "/DSource=$(cygpath -wa "$2")\\$PACK_ID-win-Setup.exe" \
+              "/O$(cygpath -wa "$2")" "/F$APP_EXE-Setup-$1" 'windows\installer\setup.iss'
+          }
+          pub 0.0.1; pub "$VERSION"
+          pack 0.0.1 test; wizard 0.0.1 test   # прежняя версия и обновление с неё — для проверки
+          pack "$VERSION" test; python .github/scripts/win-feed.py prune test "$VERSION"
+          python .github/scripts/win-feed.py fetch out
+          pack "$VERSION" out; python .github/scripts/win-feed.py prune out "$VERSION"
+          wizard "$VERSION" out
+          ls -l test out; du -sh "publish-$VERSION"
+      - name: Мастер — снимки окон
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Shot($name) {
+            Start-Sleep 2
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = [Drawing.Bitmap]::new($b.Width, $b.Height)
+            [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$env:RUNNER_TEMP\shots\wizard-$name.png")
+          }
+          Start-Process (Get-ChildItem "test\$env:APP_EXE-Setup-0.0.1.exe").FullName
+          Start-Sleep 4; Shot 1
+          foreach ($i in 2, 3) { [Windows.Forms.SendKeys]::SendWait('{ENTER}'); Shot $i }
+          Get-Process "$env:APP_EXE-Setup*" | Stop-Process -Force
+      - name: Установка мастером и самопроверка
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        run: |
+          function Setup($dir, $tasks) {
+            $p = Start-Process (Get-ChildItem "test\$env:APP_EXE-Setup-0.0.1.exe").FullName -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir`"", "/TASKS=`"$tasks`"", "/LOG=`"$env:RUNNER_TEMP\wizard.log`""
+            if (-not $p.WaitForExit(90000)) { throw 'Мастер завис' }
+            $p.ExitCode
+          }
+          # чужие файлы в выбранной папке: отказ, файл цел
+          $busy = "$env:RUNNER_TEMP\Занято"; New-Item $busy -ItemType Directory | Out-Null; 'x' | Set-Content "$busy\мой.txt"
+          if ((Setup $busy '') -eq 0 -or -not (Test-Path "$busy\мой.txt") -or (Test-Path "$busy\Update.exe")) { throw 'Поставилось в папку с чужими файлами' }
+          # своя папка с пробелом и русскими буквами, без ярлыка на рабочем столе, с автозапуском
+          $dir = "$env:RUNNER_TEMP\Мои программы\$env:APP_TITLE"
+          $code = Setup $dir 'startmenu,autostart'
+          if ($code) { Get-Content "$env:RUNNER_TEMP\wizard.log" -Tail 40; Get-Content "$env:TEMP\$env:APP_EXE-setup.log" -Tail 40; throw "Мастер: код $code" }
+          Get-Process $env:APP_EXE -ErrorAction SilentlyContinue | Stop-Process -Force
+          "APP_DIR=$dir" | Add-Content $env:GITHUB_ENV
+          if (Test-Path "$([Environment]::GetFolderPath('Desktop'))\$env:APP_TITLE.lnk") { throw 'Лишний ярлык на рабочем столе' }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$env:APP_TITLE.lnk")) { throw 'Нет ярлыка в меню «Пуск»' }
+          (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').($env:DATA_NAME)
+          Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$env:PACK_ID" | Format-List DisplayName, InstallLocation, UninstallString
+          # вторая установка в другую папку: отказ
+          if ((Setup "$env:RUNNER_TEMP\Другая" '') -eq 0) { throw 'Поставилась вторая копия' }
+          Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selftest', "$env:RUNNER_TEMP\selftest1.txt" -Wait
+          Get-Content "$env:RUNNER_TEMP\selftest1.txt" -Encoding utf8
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\selftest1.txt" -Pattern 'ИТОГ: OK' -Encoding utf8)) { exit 1 }
+          # обычное уведомление гаснет через 5–7 с, важная тревога должна ещё висеть
+          Start-Sleep 15
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = [Drawing.Bitmap]::new($b.Width, $b.Height)
+          [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$env:RUNNER_TEMP\shots\toast-sticky.png")
+      - name: Обновление и самопроверка
+        if: ${{ !cancelled() }}
+        timeout-minutes: 4
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          BOTAPP_TEST_UPDATES: http://127.0.0.1:8765/
+        run: |
+          $dir = $env:APP_DIR
+          Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--tray'
+          Start-Sleep 5
+          "Память: {0:N0} МБ" -f ((Get-Process $env:APP_EXE).WorkingSet64 / 1MB)
+          # второй запуск не открывает вторую копию
+          Start-Process "$dir\current\$env:APP_EXE.exe"; Start-Sleep 4
+          if (@(Get-Process $env:APP_EXE).Count -ne 1) { throw 'Запустились две копии' }
+          Get-Process $env:APP_EXE | Stop-Process -Force
+          # тот же код, что у кнопки, но с локального адреса: в его журнале видно, что скачалось
+          $web = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'test' -RedirectStandardError web.log -PassThru -WindowStyle Hidden
+          Start-Sleep 2
+          $u = Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selfupdate', "$env:RUNNER_TEMP\update.txt" -PassThru
+          if (-not $u.WaitForExit(90000)) { Write-Warning 'Обновление не закончилось' }
+          Start-Sleep 12
+          Stop-Process $web
+          Get-Content "$env:RUNNER_TEMP\update.txt" -Encoding utf8
+          Get-Content web.log
+          Get-Content "$dir\velopack.log", "$env:LOCALAPPDATA\velopack\velopack.log" -Tail 30 -ErrorAction SilentlyContinue
+          if (-not (Get-Process $env:APP_EXE -ErrorAction SilentlyContinue)) { throw 'После обновления приложение не открылось' }
+          Get-Process $env:APP_EXE | Stop-Process -Force
+          if (-not (Select-String -Path web.log -Pattern '-delta.nupkg') -or (Select-String -Path web.log -Pattern '-full.nupkg')) { throw 'Скачались не только изменения' }
+          if (Test-Path "$([Environment]::GetFolderPath('Desktop'))\$env:APP_TITLE.lnk") { throw 'Обновление вернуло убранный ярлык' }
+          Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selftest', "$env:RUNNER_TEMP\selftest2.txt" -Wait
+          Get-Content "$env:RUNNER_TEMP\selftest2.txt" -Encoding utf8
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\selftest2.txt" -Pattern 'ИТОГ: OK' -Encoding utf8)) { exit 1 }
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\selftest2.txt" -Pattern "версия: $env:VERSION," -SimpleMatch -Encoding utf8)) { throw 'Версия не сменилась' }
+      - name: Удаление
+        timeout-minutes: 3
+        run: |
+          $u = Start-Process "$env:APP_DIR\Update.exe" -ArgumentList 'uninstall', '--silent' -PassThru
+          if (-not $u.WaitForExit(60000)) { throw 'Удаление не закончилось' }
+          Start-Sleep 3
+          if (Test-Path "$env:APP_DIR\current\$env:APP_EXE.exe") { throw 'Приложение не удалилось' }
+          if (Test-Path "HKCU:\Software\Classes\$env:SCHEME") { throw 'Протокол остался в реестре' }
+          if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').($env:DATA_NAME)) { throw 'Автозапуск остался' }
+          if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$env:APP_TITLE.lnk") { throw 'Ярлык остался' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-shots
+          path: ${{ runner.temp }}/shots
+          retention-days: 14
+      - name: Снимки в журнале (артефакты из облачной сессии Claude не скачать)
+        if: always() && github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/shots"
+          for f in *.png; do echo "PNG-BEGIN $f"; base64 -w 4000 "$f"; echo "PNG-END"; done
+      - name: Журнал приложения
+        if: always()
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          Get-Content "$env:APPDATA\$env:DATA_NAME\log.txt" -Encoding utf8 -ErrorAction SilentlyContinue
+          exit 0
+      - name: Файлы выпуска
+        shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          mkdir dist
+          cp "out/$APP_EXE-Setup-$VERSION.exe" out/*.nupkg out/releases.win.json dist/
+          cp notes.md "dist/$APP_EXE-Setup-$VERSION.txt"
+          cd dist && sha256sum "$APP_EXE-Setup-$VERSION.exe" > "$APP_EXE-Setup-$VERSION.exe.sha256" && cat ./*.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist
+          retention-days: 14
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && needs.build.outputs.done != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows
+          path: dist
+      - name: Выпуск на GitHub
+        run: |
+          cd dist
+          SETUP="$APP_EXE-Setup-$VERSION.exe"
+          gh release create "win-v$VERSION" "$SETUP" "$SETUP.sha256" "$APP_EXE-Setup-$VERSION.txt" --target "$GITHUB_SHA" --prerelease \
+            --title "$APP_TITLE для Windows $VERSION" \
+            --notes "Установщик для Windows 10 и 11 (x64). Права администратора не нужны, приложение обновляется само."
+          if ! gh release view win-latest >/dev/null 2>&1; then
+            gh release create win-latest --target "$GITHUB_SHA" --prerelease --title "$APP_TITLE для Windows — последняя версия" \
+              --notes "Отсюда приложение берёт обновления. Установщик по постоянной ссылке: $APP_EXE-Setup.exe."
+          fi
+          cp "$SETUP" "$APP_EXE-Setup.exe"
+          # Сначала пакеты, последним — список версий: иначе номер появится раньше файла
+          gh release upload win-latest ./*.nupkg "$APP_EXE-Setup.exe" --clobber
+          gh release upload win-latest releases.win.json --clobber
+          # Лишнее убрать. Прежний полный пакет ещё оставляем тем, кто качает его прямо сейчас
+          gh release view win-latest --json assets --jq '.assets | sort_by(.createdAt) | reverse
+            | ([.[] | select(.name | endswith("-full.nupkg"))] | .[2:]) + ([.[] | select(.name | endswith("-delta.nupkg"))]) | .[].name' \
+            | while read -r f; do [ -f "$f" ] || gh release delete-asset win-latest "$f" --yes; done

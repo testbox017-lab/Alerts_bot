@@ -1,0 +1,9 @@
+<Application x:Class="BotApp.Win.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ThemeMode="System" ShutdownMode="OnExplicitShutdown">
+  <Application.Resources>
+    <!-- Текст бота: выделяется и копируется, но выглядит как обычный текст -->
+    <ControlTemplate x:Key="PlainText" TargetType="TextBoxBase">
+      <ScrollViewer x:Name="PART_ContentHost" Focusable="False" Padding="0" Margin="0" />
+    </ControlTemplate>
+  </Application.Resources>
+</Application>

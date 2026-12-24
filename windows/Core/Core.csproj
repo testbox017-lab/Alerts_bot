@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Логика без окон: сеть, разбор текстов бота, лента уведомлений. Собирается и проверяется и на Linux.
+       Shared — одинаковое во всех приложениях ботов, рядом — своё. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>BotApp.Core</RootNamespace>
+    <AssemblyName>BotApp.Core</AssemblyName>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+</Project>
