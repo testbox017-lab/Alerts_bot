@@ -194,9 +194,9 @@ jobs:
           # тот же код, что у кнопки, но с локального адреса: в его журнале видно, что скачалось
           $web = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'test' -RedirectStandardError web.log -PassThru -WindowStyle Hidden
           Start-Sleep 2
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          # Velopack спрашивает, поставить ли .NET: снять окно и ответить клавишей
-          function Upgrade($key, $shot) {
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+          # Velopack спрашивает, поставить ли .NET: снять окно и нажать кнопку
+          function Upgrade($button, $shot) {
             $u = Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selfupdate', "$env:RUNNER_TEMP\update.txt" -PassThru
             if (-not $u.WaitForExit(90000)) { Write-Warning 'Обновление не закончилось' }
             Start-Sleep 8
@@ -207,19 +207,21 @@ jobs:
             $ask = Get-Process Update -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
             if (-not $ask) { Write-Warning 'Вопроса про .NET нет'; return }
             "Вопрос: $($ask.MainWindowTitle)"
-            [void](New-Object -ComObject WScript.Shell).AppActivate($ask.Id)
-            [Windows.Forms.SendKeys]::SendWait($key)
+            $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $button)
+            $b = [Windows.Automation.AutomationElement]::FromHandle($ask.MainWindowHandle).FindFirst('Descendants', $name)
+            if (-not $b) { throw "Нет кнопки $button" }
+            $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
             foreach ($n in 1..80) { if (Get-Process $env:APP_EXE -ErrorAction SilentlyContinue) { break }; Start-Sleep 3 }
             Start-Sleep 5
           }
           # отказ: открывается прежняя версия, она цела
-          Upgrade '{ESC}' 'update-dotnet-no'
+          Upgrade 'Cancel' 'update-dotnet-no'
           if (HasDotnet) { throw '.NET поставился после отказа' }
           if (-not (Get-Process $env:APP_EXE -ErrorAction SilentlyContinue)) { throw 'После отказа прежняя версия не открылась' }
           Get-Process $env:APP_EXE | Stop-Process -Force
           if (-not (Test-Path "$dir\current\coreclr.dll")) { throw 'После отказа прежняя версия испорчена' }
           # согласие
-          Upgrade '{ENTER}' 'update-dotnet-yes'
+          Upgrade 'Install' 'update-dotnet-yes'
           if (-not (HasDotnet)) { Write-Warning '.NET после обновления не появился' }
           Stop-Process $web
           Get-Content "$env:RUNNER_TEMP\update.txt" -Encoding utf8
