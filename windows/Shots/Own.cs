@@ -89,7 +89,7 @@ internal static class Own
         Sent(bot, "POST /svet");
         _editing = true;
         w.Reload();
-        ShotTall(w, "power-edited", 1300);
+        ShotTall(w, "power-edited");
         Modal(w, "✏️ Исправить график", [d => { Shot(d, "svet-manual", wait: false); Click(d, "↩️ Вернуть график облэнерго"); }, .. Yes()]);
         if (bot.LastBody is not { } b || !b.Contains("\"intervals\":null")) Failed.Add("Ручная правка не снята: " + bot.LastBody);
         _editing = false;

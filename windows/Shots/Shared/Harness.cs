@@ -246,26 +246,30 @@ internal static class Harness
         t.Stop();
     }
 
-    /// <summary>Весь экран раздела, как бы он ни был длинен.</summary>
-    public static void ShotTall(MainWindow w, string name, double height = 1700)
+    /// <summary>Весь экран раздела, даже если он длиннее монитора: рисуется то, что внутри прокрутки.</summary>
+    public static void ShotTall(MainWindow w, string name)
     {
-        var was = w.Height;
-        w.Height = height;
-        Shot(w, name);
-        w.Height = was;
+        Wait(w);
+        if (All<ScrollViewer>((DependencyObject)w.Page!).Select(s => s.Content as FrameworkElement).MaxBy(c => c?.ActualHeight ?? 0) is { } page) Save(page, w, name, page.ActualWidth, page.ActualHeight);
+        else Failed.Add("Нечего снимать: " + name);
     }
 
     public static void Shot(Window w, string name, bool wait = true)
     {
         if (wait) Wait(w);
-        var root = (FrameworkElement)w.Content;
-        var bmp = new RenderTargetBitmap((int)w.ActualWidth, (int)w.ActualHeight, 96, 96, PixelFormats.Pbgra32);
+        w.UpdateLayout();   // только что добавленное ещё не разложено
+        Save((FrameworkElement)w.Content, w, name, w.ActualWidth, w.ActualHeight);
+    }
+
+    private static void Save(FrameworkElement root, Window w, string name, double width, double height)
+    {
+        var bmp = new RenderTargetBitmap((int)width, (int)height, 96, 96, PixelFormats.Pbgra32);
         var v = new DrawingVisual();
         using (var c = v.RenderOpen())
         {
-            var all = new Rect(0, 0, w.ActualWidth, w.ActualHeight);
+            var all = new Rect(0, 0, width, height);
             c.DrawRectangle(w.Background is SolidColorBrush { Color.A: 255 } b ? b : new SolidColorBrush(name.EndsWith("-dark") ? Color.FromRgb(32, 32, 32) : Color.FromRgb(243, 243, 243)), null, all);
-            c.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top }, null, new Rect(0, 0, root.ActualWidth, root.ActualHeight));
+            c.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top }, null, new Rect(root == w.Content ? root.Margin.Left : 0, root == w.Content ? root.Margin.Top : 0, root.ActualWidth, root.ActualHeight));
         }
         bmp.Render(v);
         var enc = new PngBitmapEncoder();

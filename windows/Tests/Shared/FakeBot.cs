@@ -45,7 +45,9 @@ public sealed class FakeBot : IDisposable
     {
         var path = c.Request.HttpMethod + " " + c.Request.RawUrl!.Replace("/api/v1", "");
         if (Brand.Query != "") path = path.Replace("?" + Brand.Query, "").Replace("&" + Brand.Query, "");
-        using (var r = new StreamReader(c.Request.InputStream)) LastBody = await r.ReadToEndAsync();
+        // только у изменений: опрос /events идёт сам по себе и стёр бы то, что проверяет тест
+        if (c.Request.HttpMethod == "POST")
+            using (var r = new StreamReader(c.Request.InputStream)) LastBody = await r.ReadToEndAsync();
         lock (Requests) Requests.Add(path);   // после тела: тест, увидевший запрос, увидит и его
         LastAuth = c.Request.Headers["Authorization"];
         var (code, body) = Answer(path);
