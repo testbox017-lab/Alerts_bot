@@ -158,7 +158,7 @@ internal static class Harness
         (Hello.State, Hello.Request, MainWindow.LockAfter) = (state, request, after);
     }
 
-    /// <summary>Новое сообщение не сбрасывает прокрутку истории.</summary>
+    /// <summary>История: новые внизу, открывается на них; кто читает старое, того новое сообщение не сдвигает.</summary>
     private static void KeepsPlace(Shell shell, MainWindow w)
     {
         var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -167,6 +167,15 @@ internal static class Harness
         w.Go("notes");
         Wait(w);
         var scroll = Find<ScrollViewer>((DependencyObject)w.Page!)!;
+        bool AtEnd() => scroll.ScrollableHeight > 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 2;
+        if (!AtEnd()) Failed.Add($"История открылась не на новых: {scroll.VerticalOffset} из {scroll.ScrollableHeight}");
+        shell.Notes.Add([new(1999, now, cat, "Новое внизу")]);
+        w.Auto();
+        Wait(w);
+        if (!AtEnd()) Failed.Add($"Новое сообщение не видно: {scroll.VerticalOffset} из {scroll.ScrollableHeight}");
+        var heads = All<TextBlock>((DependencyObject)scroll.Content).Select(TextOf).ToList();
+        if (heads.IndexOf("Сообщение 1000") > heads.IndexOf("Новое внизу") || heads.IndexOf("Сообщение 1059") > heads.IndexOf("Сообщение 1000")) Failed.Add("История: новые не внизу");
+        Shot(w, "notes-end");
         scroll.ScrollToVerticalOffset(700);
         Wait(w);
         var was = scroll.Content;
