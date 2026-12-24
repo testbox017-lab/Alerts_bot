@@ -28,7 +28,7 @@ SetupIconFile=..\App\icon.ico
 ; Внутри уже сжатый файл: второе сжатие только тратит время
 Compression=none
 ; На диске — распакованное приложение и пакет, от которого считаются обновления (в [Files] мастер видит только установщик)
-ExtraDiskSpaceRequired=190000000
+ExtraDiskSpaceRequired=60000000
 
 [Languages]
 Name: "ru"; MessagesFile: "compiler:Languages\Russian.isl"
@@ -48,10 +48,108 @@ Filename: "{app}\current\{#Exe}.exe"; Description: "Открыть «{#Title}»"
 const
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#PackId}';
   RunKey = 'Software\Microsoft\Windows\CurrentVersion\Run';
+  { .NET 10 для окон: общий для всех программ, в приложение не вложен. Ссылка всегда ведёт на последнюю 10.0.x }
+  DotnetUrl = 'https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe';
+  DotnetPage = 'https://dotnet.microsoft.com/ru-ru/download/dotnet/10.0';
   RunName = '{#DataName}';   { то же имя, что в WinSetup.cs }
 
 var
   TasksShown: Boolean;
+  DotnetDownload: TDownloadWizardPage;
+
+{ Есть ли общий .NET 10 Desktop Runtime (x64). Предварительные версии («10.0.0-rc…») не годятся. }
+function HasDotnet: Boolean;
+var
+  F: TFindRec;
+  Root: String;
+begin
+  Result := False;
+  Root := ExpandConstant('{commonpf64}\dotnet\');
+  if IsArm64 then
+    Root := Root + 'x64\';
+  if not FindFirst(Root + 'shared\Microsoft.WindowsDesktop.App\10.0.*', F) then
+    Exit;
+  try
+    repeat
+      if (F.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Pos('-', F.Name) = 0) then
+        Result := True;
+    until Result or not FindNext(F);
+  finally
+    FindClose(F);
+  end;
+end;
+
+{ .NET не поставился: сказать почему и предложить страницу загрузки. }
+procedure DotnetFailed(Why: String);
+var
+  Code: Integer;
+begin
+  Log('.NET: ' + Why);
+  if SuppressibleMsgBox(Why + #13#10#13#10 + 'Без .NET 10 программа не запустится. Открыть страницу Microsoft, чтобы скачать его самому? Нужен «.NET Desktop Runtime», x64. ' +
+    'Потом запустите этот установщик ещё раз.', mbError, MB_YESNO, IDNO) = IDYES then
+    ShellExec('open', DotnetPage, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
+
+procedure InitializeWizard;
+begin
+  DotnetDownload := CreateDownloadPage('Скачиваю .NET 10', 'Он нужен программе для работы и ставится один раз на все программы.', nil);
+end;
+
+function UpdateReadyMemo(Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo, MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String): String;
+begin
+  Result := MemoDirInfo;
+  if MemoTasksInfo <> '' then
+    Result := Result + NewLine + NewLine + MemoTasksInfo;
+  if not HasDotnet then
+    Result := Result + NewLine + NewLine + '.NET 10 на этом ПК не найден:' + NewLine +
+      Space + 'скачаю с сайта Microsoft (около 60 МБ) и установлю.' + NewLine +
+      Space + 'Windows спросит разрешение администратора.';
+end;
+
+{ Скачать .NET, если его нет. False — остаться на этой странице. }
+function DownloadDotnet: Boolean;
+begin
+  Result := True;
+  if HasDotnet then
+    Exit;
+  DotnetDownload.Clear;
+  DotnetDownload.Add(DotnetUrl, 'dotnet-desktop.exe', '');
+  DotnetDownload.Show;
+  try
+    try
+      DotnetDownload.Download;
+    except
+      Result := False;
+      if not DotnetDownload.AbortedByUser then
+        DotnetFailed('Не удалось скачать .NET 10: ' + GetExceptionMessage);
+    end;
+  finally
+    DotnetDownload.Hide;
+  end;
+end;
+
+{ Поставить скачанный .NET. Пусто — готово, иначе что случилось. }
+function InstallDotnet: String;
+var
+  Code: Integer;
+  Args: String;
+begin
+  Result := '';
+  if HasDotnet then
+    Exit;
+  WizardForm.PreparingLabel.Caption := 'Устанавливаю .NET 10…';
+  WizardForm.PreparingLabel.Visible := True;
+  WizardForm.Refresh;
+  if WizardSilent then Args := '/install /quiet /norestart' else Args := '/install /passive /norestart';
+  if not Exec(ExpandConstant('{tmp}\dotnet-desktop.exe'), Args, '', SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
+    Result := '.NET 10 не установился: ' + SysErrorMessage(Code)
+  else if (Code = 1602) or (Code = 1223) then
+    Result := 'Установка .NET 10 отменена.'
+  else if not HasDotnet then
+    Result := '.NET 10 не установился (код ' + IntToStr(Code) + ').';
+  if Result <> '' then
+    DotnetFailed(Result);
+end;
 
 function IsOurs(Dir: String): Boolean;
 begin
@@ -148,6 +246,8 @@ var
   Problem: String;
 begin
   Result := True;
+  if CurPageID = wpReady then
+    Result := DownloadDotnet;
   if CurPageID <> wpSelectDir then
     Exit;
   Problem := DirProblem(WizardDirValue);
@@ -160,22 +260,25 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
-  Dir, Log: String;
+  Dir, LogFile: String;
 begin
   Dir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   Result := DirProblem(Dir);
+  if Result <> '' then
+    Exit;
+  Result := InstallDotnet;
   if Result <> '' then
     Exit;
   WizardForm.PreparingLabel.Caption := 'Устанавливаю «{#Title}»…';
   WizardForm.PreparingLabel.Visible := True;
   WizardForm.Refresh;
   ExtractTemporaryFile('velopack-setup.exe');
-  Log := ExpandConstant('{%TEMP}\{#Exe}-setup.log');
-  if not Exec(ExpandConstant('{tmp}\velopack-setup.exe'), '--silent --log "' + Log + '" --installto "' + Dir + '"', '',
+  LogFile := ExpandConstant('{%TEMP}\{#Exe}-setup.log');
+  if not Exec(ExpandConstant('{tmp}\velopack-setup.exe'), '--silent --log "' + LogFile + '" --installto "' + Dir + '"', '',
     SW_SHOWNORMAL, ewWaitUntilTerminated, Code) then
     Result := 'Установщик не запустился: ' + SysErrorMessage(Code)
   else if (Code <> 0) or not IsOurs(Dir) then
-    Result := 'Установка не удалась (код ' + IntToStr(Code) + '). Подробности: ' + Log;
+    Result := 'Установка не удалась (код ' + IntToStr(Code) + '). Подробности: ' + LogFile;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

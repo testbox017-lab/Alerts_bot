@@ -1,6 +1,7 @@
 name: windows
 
 # Приложение для ПК (папка windows/): C#, WPF, установщик Velopack.
+# .NET в приложение не вложен: общий .NET 10 Desktop Runtime ставит мастер (setup.iss), а при обновлении — Velopack (--framework).
 # На PR — тесты, снимки экранов, сборка установщика (мастер Inno Setup, внутри Velopack),
 # установка, самопроверка установленного, обновление пакетом изменений и удаление.
 # После мержа в main (если менялась windows/) — то же и выпуск: win-vX.Y.Z (номер — .github/scripts/win-version.sh) и
@@ -76,23 +77,51 @@ jobs:
           "$zstd" --version
           ISCC="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
           [ -f "$ISCC" ] || choco install innosetup --version 6.7.1 -y --no-progress
-          pub() { dotnet publish windows/App -c Release -r win-x64 --self-contained -o "publish-$1" -p:Version="$1"; }
-          pack() {   # $1 — номер, $2 — куда. Лежит там прежний полный пакет — vpk соберёт и пакет изменений
+          pub() { dotnet publish windows/App -c Release -r win-x64 --self-contained "$2" -o "publish-$1" -p:Version="$1"; }
+          pack() {   # $1 — номер, $2 — куда, $3 — что ещё. Лежит там прежний полный пакет — vpk соберёт и пакет изменений
             vpk pack --packId "$PACK_ID" --packVersion "$1" --packDir "publish-$1" --mainExe "$APP_EXE.exe" \
               --packTitle "$APP_TITLE" --packAuthors "testbox017-lab" --icon windows/App/icon.ico \
-              --releaseNotes notes.md --noPortable --outputDir "$2"
+              --releaseNotes notes.md --noPortable --outputDir "$2" "${@:3}"
           }
           wizard() {   # $1 — номер, $2 — папка пакета. Мастер с выбором папки и ярлыков
             MSYS2_ARG_CONV_EXCL='*' "$ISCC" /Q "/DVersion=$1" "/DSource=$(cygpath -wa "$2")\\$PACK_ID-win-Setup.exe" \
               "/O$(cygpath -wa "$2")" "/F$APP_EXE-Setup-$1" 'windows\installer\setup.iss'
           }
-          pub 0.0.1; pub "$VERSION"
-          pack 0.0.1 test; wizard 0.0.1 test   # прежняя версия и обновление с неё — для проверки
-          pack "$VERSION" test; python .github/scripts/win-feed.py prune test "$VERSION"
+          net=(--framework net10.0-x64-desktop)   # нет .NET — Velopack предложит поставить его до обновления
+          pub 0.0.1 true; pub "$VERSION" false
+          pack 0.0.1 test; wizard 0.0.1 test   # как выпуски 1.0: .NET внутри. С неё проверяем обновление
+          pack "$VERSION" test "${net[@]}"; python .github/scripts/win-feed.py prune test "$VERSION"
           python .github/scripts/win-feed.py fetch out
-          pack "$VERSION" out; python .github/scripts/win-feed.py prune out "$VERSION"
+          pack "$VERSION" out "${net[@]}"; python .github/scripts/win-feed.py prune out "$VERSION"
           wizard "$VERSION" out
-          ls -l test out; du -sh "publish-$VERSION"
+          ls -l test out; du -sh publish-*
+          [ ! -e "publish-$VERSION/coreclr.dll" ] || { echo "::error::В приложение попал .NET"; exit 1; }
+      - name: Убрать .NET 10 с раннера, как на обычном ПК
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: |
+          # и функция для следующих шагов: после мастера .NET снова есть
+          @'
+          function RemoveDotnet {
+            $keys = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+            $apps = Get-ItemProperty $keys -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like 'Microsoft Windows Desktop Runtime - 10.*x64*' }
+            foreach ($a in $apps | Sort-Object { -not $_.BundleCachePath }) {
+              "Удаляю $($a.DisplayName)"
+              if ($a.BundleCachePath) { Start-Process $a.BundleCachePath -ArgumentList '/uninstall', '/quiet', '/norestart' -Wait }
+              elseif ($a.PSChildName -like '{*') {   # часть Visual Studio: без IGNOREDEPENDENCIES не удаляется, и установщик .NET считает, что он уже есть
+                $m = Start-Process msiexec -ArgumentList '/x', $a.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL' -Wait -PassThru
+                "  $($a.PSChildName): код $($m.ExitCode)"
+              }
+            }
+            $shared = "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App"
+            # поставленное без установщика (setup-dotnet)
+            Get-ChildItem $shared -Filter '10.*' -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
+            if (HasDotnet) { throw '.NET 10 не убрался' }
+          }
+          function HasDotnet { [bool](Get-ChildItem "$env:ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App" -Filter '10.0.*' -ErrorAction SilentlyContinue) }
+          '@ | Set-Content "$env:RUNNER_TEMP\dotnet.ps1" -Encoding utf8
+          . "$env:RUNNER_TEMP\dotnet.ps1"
+          RemoveDotnet
       - name: Мастер — снимки окон
         if: ${{ !cancelled() }}
         timeout-minutes: 2
@@ -111,11 +140,12 @@ jobs:
           Get-Process "$env:APP_EXE-Setup*" | Stop-Process -Force
       - name: Установка мастером и самопроверка
         if: ${{ !cancelled() }}
-        timeout-minutes: 4
+        timeout-minutes: 7
         run: |
+          . "$env:RUNNER_TEMP\dotnet.ps1"
           function Setup($dir, $tasks) {
             $p = Start-Process (Get-ChildItem "test\$env:APP_EXE-Setup-0.0.1.exe").FullName -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir`"", "/TASKS=`"$tasks`"", "/LOG=`"$env:RUNNER_TEMP\wizard.log`""
-            if (-not $p.WaitForExit(90000)) { throw 'Мастер завис' }
+            if (-not $p.WaitForExit(180000)) { throw 'Мастер завис' }
             $p.ExitCode
           }
           # чужие файлы в выбранной папке: отказ, файл цел
@@ -131,6 +161,7 @@ jobs:
           if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$env:APP_TITLE.lnk")) { throw 'Нет ярлыка в меню «Пуск»' }
           (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').($env:DATA_NAME)
           Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$env:PACK_ID" | Format-List DisplayName, InstallLocation, UninstallString
+          if (-not (HasDotnet)) { throw 'Мастер не поставил .NET' }
           # вторая установка в другую папку: отказ
           if ((Setup "$env:RUNNER_TEMP\Другая" '') -eq 0) { throw 'Поставилась вторая копия' }
           Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selftest', "$env:RUNNER_TEMP\selftest1.txt" -Wait
@@ -145,11 +176,13 @@ jobs:
           $bmp.Save("$env:RUNNER_TEMP\shots\toast-sticky.png")
       - name: Обновление и самопроверка
         if: ${{ !cancelled() }}
-        timeout-minutes: 4
+        timeout-minutes: 8
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           BOTAPP_TEST_UPDATES: http://127.0.0.1:8765/
         run: |
+          . "$env:RUNNER_TEMP\dotnet.ps1"
+          RemoveDotnet   # как у тех, кто ставил версии 1.0: .NET был внутри программы
           $dir = $env:APP_DIR
           Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--tray'
           Start-Sleep 5
@@ -161,9 +194,39 @@ jobs:
           # тот же код, что у кнопки, но с локального адреса: в его журнале видно, что скачалось
           $web = Start-Process python -ArgumentList '-m', 'http.server', '8765', '--bind', '127.0.0.1', '--directory', 'test' -RedirectStandardError web.log -PassThru -WindowStyle Hidden
           Start-Sleep 2
-          $u = Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selfupdate', "$env:RUNNER_TEMP\update.txt" -PassThru
-          if (-not $u.WaitForExit(90000)) { Write-Warning 'Обновление не закончилось' }
-          Start-Sleep 12
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+          Add-Type -Namespace Win -Name Mouse -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);'
+          # Velopack спрашивает, поставить ли .NET: снять окно и нажать кнопку
+          function Upgrade($button, $shot, $start) {
+            $u = Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList $start -PassThru
+            if (-not $u.WaitForExit(90000)) { Write-Warning 'Обновление не закончилось' }
+            Start-Sleep 8
+            $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $bmp = [Drawing.Bitmap]::new($b.Width, $b.Height)
+            [Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+            $bmp.Save("$env:RUNNER_TEMP\shots\$shot.png")
+            $ask = Get-Process Update -ErrorAction SilentlyContinue | Where-Object MainWindowHandle | Select-Object -First 1
+            if (-not $ask) { Write-Warning 'Вопроса про .NET нет'; return }
+            "Вопрос: $($ask.MainWindowTitle)"
+            $name = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty, $button)
+            $b = [Windows.Automation.AutomationElement]::FromHandle($ask.MainWindowHandle).FindFirst('Descendants', $name)
+            if (-not $b) { throw "Нет кнопки $button" }
+            $r = $b.Current.BoundingRectangle
+            "Нажимаю $button`: $r"
+            [Windows.Forms.Cursor]::Position = [Drawing.Point]::new($r.X + $r.Width / 2, $r.Y + $r.Height / 2)
+            foreach ($f in 2, 4) { [Win.Mouse]::mouse_event($f, 0, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 100 }
+            foreach ($n in 1..80) { if (Get-Process $env:APP_EXE -ErrorAction SilentlyContinue) { break }; Start-Sleep 3 }
+            Start-Sleep 5
+          }
+          # отказ: открывается прежняя версия, она цела
+          Upgrade 'Cancel' 'update-dotnet-no' ('--selfupdate', "$env:RUNNER_TEMP\update.txt")
+          if (HasDotnet) { throw '.NET поставился после отказа' }
+          if (-not (Get-Process $env:APP_EXE -ErrorAction SilentlyContinue)) { throw 'После отказа прежняя версия не открылась' }
+          Get-Process $env:APP_EXE | Stop-Process -Force
+          if (-not (Test-Path "$dir\current\coreclr.dll")) { throw 'После отказа прежняя версия испорчена' }
+          # скачанное обновление Velopack предлагает снова при следующем запуске: согласие
+          Upgrade 'Install' 'update-dotnet-yes' '--tray'
+          if (-not (HasDotnet)) { Write-Warning '.NET после обновления не появился' }
           Stop-Process $web
           Get-Content "$env:RUNNER_TEMP\update.txt" -Encoding utf8
           Get-Content web.log
@@ -186,6 +249,31 @@ jobs:
           if (Test-Path "HKCU:\Software\Classes\$env:SCHEME") { throw 'Протокол остался в реестре' }
           if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run').($env:DATA_NAME)) { throw 'Автозапуск остался' }
           if (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\$env:APP_TITLE.lnk") { throw 'Ярлык остался' }
+      - name: Установщик выпуска на ПК без .NET и поверх с .NET
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          . "$env:RUNNER_TEMP\dotnet.ps1"
+          RemoveDotnet
+          $dir = "$env:RUNNER_TEMP\Выпуск"
+          foreach ($run in 1, 2) {
+            $log = "$env:RUNNER_TEMP\release$run.log"
+            $p = Start-Process (Get-ChildItem "out\$env:APP_EXE-Setup-$env:VERSION.exe").FullName -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', "/DIR=`"$dir`"", "/LOG=`"$log`""
+            if (-not $p.WaitForExit(180000)) { throw 'Мастер завис' }
+            if ($p.ExitCode) { Get-Content $log -Tail 40; throw "Мастер: код $($p.ExitCode)" }
+            Get-Process $env:APP_EXE -ErrorAction SilentlyContinue | Stop-Process -Force
+            $took = [bool](Select-String -Path $log -Pattern 'dotnet-desktop.exe' -SimpleMatch)
+            "Установка ${run}: .NET скачан — $took"
+            if ($took -ne ($run -eq 1)) { throw '.NET должен скачиваться, только когда его нет' }
+            Start-Process "$dir\current\$env:APP_EXE.exe" -ArgumentList '--selftest', "$env:RUNNER_TEMP\release$run.txt" -Wait
+            Get-Content "$env:RUNNER_TEMP\release$run.txt" -Encoding utf8
+            if (-not (Select-String -Path "$env:RUNNER_TEMP\release$run.txt" -Pattern 'ИТОГ: OK' -Encoding utf8)) { exit 1 }
+          }
+          "На диске: {0:N1} МБ" -f ((Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+          $u = Start-Process "$dir\Update.exe" -ArgumentList 'uninstall', '--silent' -PassThru
+          if (-not $u.WaitForExit(60000)) { throw 'Удаление не закончилось' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -240,7 +328,7 @@ jobs:
           SETUP="$APP_EXE-Setup-$VERSION.exe"
           gh release create "win-v$VERSION" "$SETUP" "$SETUP.sha256" "$APP_EXE-Setup-$VERSION.txt" --target "$GITHUB_SHA" --prerelease \
             --title "$APP_TITLE для Windows $VERSION" \
-            --notes "Установщик для Windows 10 и 11 (x64). Права администратора не нужны, приложение обновляется само."
+            --notes "Установщик для Windows 10 и 11 (x64). Нужен общий .NET 10: если его на ПК нет, установщик скачает его с сайта Microsoft, и Windows один раз спросит разрешение администратора. Приложение обновляется само."
           if ! gh release view win-latest >/dev/null 2>&1; then
             gh release create win-latest --target "$GITHUB_SHA" --prerelease --title "$APP_TITLE для Windows — последняя версия" \
               --notes "Отсюда приложение берёт обновления. Установщик по постоянной ссылке: $APP_EXE-Setup.exe."
