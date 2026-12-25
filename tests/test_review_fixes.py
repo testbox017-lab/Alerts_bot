@@ -107,6 +107,8 @@ def test_ui_refresh_does_not_hide_schedule_update(monkeypatch):
         return data["v"], "", None
     monkeypatch.setattr(power, "fetch_source", fake_fetch)
     monkeypatch.setattr(main, "http", None, raising=False)
+    main.db.ensure(1, "t")
+    main.db.update(1, power="chernihiv", queue="chernihiv:1.1")
     asyncio.run(main.refresh_source("chernihiv"))           # первая загрузка
     data["v"] = {"1.1": {day: [["12:00", "14:00"]]}}
     asyncio.run(main.source_queues("chernihiv"))           # кто-то открыл выбор очередей
@@ -210,7 +212,7 @@ def test_keyed_fetch_takes_regions_from_mirror(monkeypatch):
     class Session:
         def get(self, url, headers=None, timeout=None):
             urls.append((url, bool(headers)))
-            return FakeResp({"states": []} if url.endswith("/regions") else [])
+            return FakeResp({"states": [{"regionId": "1", "regionType": "State", "regionName": OD}]} if url.endswith("/regions") else [])
     monkeypatch.setattr(ukrainealarm, "_regions", {})
     asyncio.run(ukrainealarm.fetch_active(Session(), "KEY"))
     assert urls == [(ukrainealarm.MIRROR_URL + "/regions", False),

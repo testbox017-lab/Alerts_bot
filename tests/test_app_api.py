@@ -508,7 +508,6 @@ def test_push_does_not_wait_for_telegram(monkeypatch):
                 await stuck.wait()
         bot = StuckBot()
         monkeypatch.setattr(main, "bot", bot, raising=False)
-        monkeypatch.setattr(main, "_alerts_lock", asyncio.Lock())
         batches = [asyncio.create_task(main._send_alerts([(-1, main.tagged(t, k, "key"))]))
                    for t, k in (("🚨 Тривога", "alert"), ("✅ Відбій", "clear"))]
         for _ in range(20):
