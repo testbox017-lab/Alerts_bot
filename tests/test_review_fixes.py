@@ -41,7 +41,8 @@ class Stop(Exception):
     pass
 
 
-def run_alerts_loop(monkeypatch, db, current):
+def run_alerts_loop(monkeypatch, db, current, polls=None):
+    """polls — сколько опросов; пустой список бот принимает только со второго раза."""
     monkeypatch.setattr(main, "db", db, raising=False)
     sent = []
 
@@ -55,8 +56,12 @@ def run_alerts_loop(monkeypatch, db, current):
         sent.extend(items)
         return noop()
 
+    left = [polls or (1 if current else 2)]
+
     async def stop(_):
-        raise Stop
+        left[0] -= 1
+        if not left[0]:
+            raise Stop
 
     monkeypatch.setattr(main, "fetch_alerts", fetch)
     monkeypatch.setattr(main, "_send_alerts", fake_send)
@@ -85,6 +90,7 @@ def test_clear_during_restart_is_announced(monkeypatch):
     db = subscribed_db()
     a = hromada(OD)
     db.alerts_sync({alerts.alert_key(a): a}, time.time() - 60)
+    assert run_alerts_loop(monkeypatch, db, {}, polls=1) == []   # пустой список — ждём подтверждения
     sent = run_alerts_loop(monkeypatch, db, {})
     assert len(sent) == 1 and sent[0][1].startswith("✅")
     assert "\n⏱ Тривала 1 хв · тривога №1 за добу" in sent[0][1]   # длительность из alert_log

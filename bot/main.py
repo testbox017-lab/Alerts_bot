@@ -150,7 +150,7 @@ async def send_tg(chat_id: int, text: str):
     silent = silent_now(sub, text)
     kb_menu = menu(sub.lang if sub else None)
     for part in sender.split_text(text):
-        chat_id = await _send_part(chat_id, part, silent, kb_menu)
+        chat_id = await _send_part(chat_id, part, silent, kb_menu, sub.topic if sub else None)
         if chat_id is None:
             return
 
@@ -231,14 +231,15 @@ def move_chat(old_id: int, new_id: int):
         app_chats.add(new_id)
 
 
-async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | None:
+async def _send_part(chat_id: int, text: str, silent: bool, kb_menu, topic: int | None = None) -> int | None:
     """Одно сообщение с повторами. -> chat_id (мог смениться) или None, если чат
-    недоступен и остальные части слать не надо."""
+    недоступен и остальные части слать не надо. topic — тема группы (/topic)."""
     for attempt in range(config.SEND_ATTEMPTS):
         await limiter.wait()
         try:
             await bot.send_message(chat_id, text, disable_web_page_preview=True,
-                                   disable_notification=silent, reply_markup=kb_menu)
+                                   disable_notification=silent, reply_markup=kb_menu,
+                                   message_thread_id=topic)
             log.info("sent to %s: %s", chat_id, text[:80])
             limiter.success()
             return chat_id
@@ -255,6 +256,16 @@ async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | No
             log.info("chat %s migrated to %s", chat_id, e.migrate_to_chat_id)
             move_chat(chat_id, e.migrate_to_chat_id)
             chat_id = e.migrate_to_chat_id
+        except TelegramBadRequest as e:
+            err = str(e).lower()
+            if topic is None or not ("thread not found" in err or "topic" in err):
+                log.warning("send to %s failed: %s", chat_id, e)
+                return None
+            # тему удалили или закрыли — тревогу не теряем, шлём в «General»
+            log.warning("chat %s: тема %s недоступна (%s), шлём в General", chat_id, topic, e)
+            if "not found" in err or "deleted" in err:
+                db.update(chat_id, topic=None)
+            topic = None
         except (TelegramNetworkError, TelegramServerError) as e:
             # сбой сети или 5xx у Telegram — не теряем тревогу, пробуем ещё раз
             log.warning("send to %s failed (%s), retry", chat_id, e)
@@ -296,9 +307,30 @@ async def _drain_alerts(chat_id: int, _text: str):
         _alert_busy.discard(chat_id)
 
 
+def merge_alerts(items: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """Тревоги одного опроса для чата — одним сообщением, відбої — другим (в тихие часы они без
+    звука, а тревоги со звуком). Расшифровка меток 🔴/🟡 — один раз, в конце."""
+    groups: dict[tuple[int, bool], list[str]] = {}
+    for chat_id, text in items:
+        groups.setdefault((chat_id, isinstance(text, Loud)), []).append(text)
+    out = []
+    for (chat_id, loud), texts in groups.items():
+        if len(texts) == 1:
+            out.append((chat_id, texts[0]))
+        elif loud:
+            heads, notes = zip(*(t.partition("\n")[::2] for t in texts))
+            legend = [n for n in dict.fromkeys(notes) if n]
+            out.append((chat_id, tagged("\n".join([*heads, *legend]), "alert", cls=Loud)))
+        else:
+            out.append((chat_id, tagged("\n".join(texts), "clear")))
+    return out
+
+
 async def _send_alerts(items: list[tuple[int, str]]):
-    for chat_id, text in items:      # сначала всем телефонам, потом очередь Telegram
+    for chat_id, text in items:      # телефонам — каждую отдельно: відбій заменяет свою тревогу
         feed(chat_id, text)
+    items = merge_alerts(items)
+    for chat_id, text in items:
         _alert_queue.setdefault(chat_id, deque()).append(text)
     await sender.broadcast(items, _drain_alerts, config.SEND_CONCURRENCY)
 
@@ -489,6 +521,8 @@ def describe(sub: Sub) -> str:
     muted = [typ for typ in alerts.ALERT_TYPES if typ in sub.muted]
     if muted:
         lines.append(T(lang, "d_muted", x=", ".join(type_name(typ, lang) for typ in muted)))
+    if sub.topic:
+        lines.append(T(lang, "d_topic"))
     lines.append(T(lang, "d_lang"))
     return "\n".join(lines)
 
@@ -988,14 +1022,14 @@ def alert_items(subs, current: dict, new_keys, known: dict, gone_keys,
     for sub in subs:
         many = len(sub.oblasts) > 1
         muted = sub.muted
-        for k in new_keys:
-            a = current[k]
+        for a in alerts.in_order((current[k] for k in new_keys), sub.oblasts):
+            k = alerts.alert_key(a)
             if alerts.matches(a, sub.oblast, sub.raion) and not alerts.is_muted(a, muted):
                 items.append((sub.chat_id, tagged(alerts.fmt_alert(a, many, sub.lang, legend=True),
                                                   "alert", k, Loud)))
                 db.mark_sent(sub.chat_id, "al|" + k, day, commit=False)
-        for k in gone_keys:
-            a = known[k]
+        for a in alerts.in_order((known[k] for k in gone_keys), sub.oblasts):
+            k = alerts.alert_key(a)
             if not alerts.matches(a, sub.oblast, sub.raion) or alerts.is_muted(a, muted):
                 continue
             start = closed[k][0] if k in closed else None
@@ -1021,11 +1055,18 @@ async def alerts_loop():
     except Exception as e:  # noqa: BLE001
         log.warning("alert log resume: %s", e)
     first = True
+    empty = False     # прошлый опрос вернул пустой список, хотя тревоги шли
     marks_since()   # запомнить момент обновления до первой тревоги
     while True:
         beats["alerts"] = time.monotonic()
         try:
             current = await fetch_alerts()
+            if not current and known and not empty:
+                # все тревоги Украины разом не заканчиваются: скорее сбой источника. Ждём второго
+                # пустого ответа, чтобы не разослать ложные «відбої»
+                empty = True
+                raise ValueError("источник вернул пустой список, проверяю следующим опросом")
+            empty = False
             last_alerts, last_alerts_at = current, time.monotonic()
             closed: dict[str, tuple[float, float, int]] = {}
             try:
@@ -1534,6 +1575,22 @@ async def cmd_raion(m: Message, command: CommandObject):
         typed = [places.Entry(None, x.strip()) for x in arg.split(",") if x.strip()]
         db.update(m.chat.id, raion=places.dump(keep + typed))
     await reply(m, describe(db.get(m.chat.id)))
+
+
+@dp.message(Command("topic"))
+async def cmd_topic(m: Message, command: CommandObject):
+    """Группа с темами: «/topic» в нужной теме — рассылки туда, «/topic off» — в General."""
+    sub = db.get(m.chat.id)
+    if not sub:
+        return await reply(m, T(None, "need_start"))
+    if not getattr(m.chat, "is_forum", None) or m.chat.type == "private":
+        return await reply(m, T(sub.lang, "topic_none"))
+    if not await guard(m):
+        return
+    off = (command.args or "").strip().lower() in OFF_WORDS
+    topic = None if off else topic_of(m)
+    db.update(m.chat.id, topic=topic)
+    await reply(m, T(sub.lang, "topic_set" if topic else "topic_general"))
 
 
 @dp.message(Command("remind"))

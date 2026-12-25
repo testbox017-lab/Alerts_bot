@@ -145,7 +145,7 @@ def next_reminder(by_day: dict, now: datetime, before_min: int,
     on_min = before_min if on_min is None else on_min
     best = None
     for s, e in power.outage_periods(by_day):
-        for t, lead in ((s, before_min), (e, on_min)):
+        for t, lead in ((s, before_min), (e, on_min if power.end_known(by_day, e) else 0)):
             if not lead:
                 continue
             r = t - timedelta(minutes=lead)

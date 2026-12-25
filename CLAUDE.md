@@ -52,7 +52,7 @@ docs/USER_GUIDE.md — подробная инструкция для польз
 
 ```bash
 pip install -r requirements-dev.txt
-python -m pytest -q          # 311 тестов, ~5 с, сеть не нужна
+python -m pytest -q          # 318 тестов, ~5 с, сеть не нужна
 ruff check --select F,E9 bot tests tools   # то же, что в CI
 cp .env.example .env         # заполнить BOT_TOKEN и ключи
 python -m bot                # локально
@@ -175,6 +175,12 @@ Python 3.12, aiogram 3.13, aiohttp. Часовой пояс — Europe/Kyiv (`co
   Свет: «первая загрузка» источника — по `settings.sched_seen:<src>` (`sched_known`), а не по пустой таблице `sched`; слот `maybe` (ДТЕК).
   Приложение: токен FCM — только у одной записи `app_devices`; `main.move_chat` переносит и ленту при смене id группы.
   Кнопки: middleware `cb_errors` (двойное нажатие, слишком старое сообщение — `old_button`).
+
+- Улучшения после проверки (2026-12-25), тесты — `tests/test_ideas_dec25.py`. Тревоги одного опроса для чата — одним сообщением в Telegram,
+  відбої — другим (`main.merge_alerts`); в приложения и `app_msgs` — каждая отдельно, со своим `key`. Пустой список тревог при идущих
+  тревогах принимается только со второго опроса подряд (`alerts_loop`). «Свет дадут в 00:00» не шлём, пока нет графика на следующий
+  день (`power.end_known`). Группы с темами: `/topic` в теме / `/topic off`, столбец `subs.topic`; тему удалили — сброс и отправка в
+  General, закрыта — только отправка в General (`_send_part`).
 
 ## Принятые решения и почему
 

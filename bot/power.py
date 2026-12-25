@@ -307,6 +307,12 @@ def outage_periods(by_day: dict[str, list[Interval]]) -> list[tuple[datetime, da
     return [(s, e) for s, e in merged]
 
 
+def end_known(by_day: dict[str, list[Interval]], end: datetime) -> bool:
+    """Известно ли, что свет дадут в этот момент. Отключение до полуночи, а графика на следующий
+    день ещё нет — неизвестно: оно может продолжиться."""
+    return end.time() != time(0) or end.date().isoformat() in by_day
+
+
 def due_reminders(by_day: dict[str, list[Interval]], now: datetime, before_min: int,
                   on_min: int | None = None):
     """События (ключ, kind, момент), о которых пора предупредить: отключение (kind "off")
@@ -317,7 +323,7 @@ def due_reminders(by_day: dict[str, list[Interval]], now: datetime, before_min: 
     for s, e in outage_periods(by_day):
         for kind, t in (("off", s), ("on", e)):
             lead = before_min if kind == "off" else on_min
-            if not lead:
+            if not lead or (kind == "on" and not end_known(by_day, t)):
                 continue
             left = (t - now).total_seconds() / 60
             if 0 <= left <= lead:
