@@ -134,10 +134,12 @@ def test_group_limit_pauses_only_that_group(monkeypatch, db):
 
         async def fake_sleep(s):
             slept.append(s)
+
+        async def no_wait(): ...
+        monkeypatch.setattr(lim, "wait", no_wait)       # подмена sleep ниже действует и на него
         monkeypatch.setattr(main.asyncio, "sleep", fake_sleep)
         await main._send_part(-1, "x", False, None)
         assert lim.pause_until == 0 and slept == [31]
-        monkeypatch.setattr(lim, "wait", lambda: fake_sleep(0))
         await main._send_part(5, "x", False, None)
         assert lim.pause_until > 0                                  # личный чат — общий лимит бота
     asyncio.run(run())
