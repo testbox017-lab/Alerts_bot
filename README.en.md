@@ -45,6 +45,7 @@ After `/start` a menu appears at the bottom of the screen: **💡 Power schedule
 | `/test` | test notification: after 10 s a message with sound arrives (like an alert start, even in quiet hours) with hints: quiet hours, muted types, no oblasts selected. At most once a minute per chat |
 | `/summary 7:00` | morning summary: today's power schedule, alerts over the last 24 hours (ongoing ones counted up to now) and whether an alert is active now; on Mondays also the weekly recap (alerts over 7 days and scheduled outage hours per queue for the previous week); `/summary off` turns it off |
 | `/quiet 23-7` | quiet hours: schedules, reminders and all-clears arrive silently, alerts always ring; `/quiet off` turns it off |
+| `/topic` | in a group with topics: send it in the topic that should receive alerts, schedules and reminders; `/topic off` goes back to General. If the topic is deleted, the bot returns to General by itself |
 | `/lang` | bot language: Ukrainian / Russian (admins only in groups) |
 | `/stop` | unsubscribe |
 

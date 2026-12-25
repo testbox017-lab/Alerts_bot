@@ -82,8 +82,8 @@ CREATE INDEX IF NOT EXISTS app_msgs_chat ON app_msgs(chat_id, id);
 """
 # столбцы, добавленные после первого запуска: (имя, определение)
 SUB_COLUMNS_ADDED = [("summary", "TEXT"), ("quiet", "TEXT"), ("lang", "TEXT"), ("remind_on", "INTEGER"),
-                     ("mute", "TEXT"), ("remind_up", "INTEGER")]
-SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet,lang,remind_on,mute,remind_up"
+                     ("mute", "TEXT"), ("remind_up", "INTEGER"), ("topic", "INTEGER")]
+SUB_COLS = "chat_id,title,oblast,raion,power,queue,remind,summary,quiet,lang,remind_on,mute,remind_up,topic"
 
 
 @dataclass
@@ -101,6 +101,8 @@ class Sub:
     remind_on: int | None = None  # устарело (до remind_up): 0 — только об отключении; None/1 — и о включении
     mute: str | None = None     # типы тревог без уведомлений через запятую: "artillery_shelling,urban_fights"
     remind_up: int | None = None  # за сколько минут предупреждать о включении, 0 — не предупреждать
+
+    topic: int | None = None    # тема группы-форума для рассылок (/topic); None — «General»
 
     @property
     def remind_back(self) -> int:
