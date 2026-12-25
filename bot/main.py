@@ -5,6 +5,8 @@ import json
 import logging
 import re
 import time
+from collections import deque
+from collections.abc import Coroutine
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -13,7 +15,7 @@ from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import (TelegramBadRequest, TelegramForbiddenError, TelegramMigrateToChat,
                                 TelegramNetworkError, TelegramRetryAfter, TelegramServerError)
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import (BotCommand, CallbackQuery, InlineKeyboardButton,
+from aiogram.types import (BotCommand, CallbackQuery, InaccessibleMessage, InlineKeyboardButton,
                            InlineKeyboardMarkup, KeyboardButton, Message,
                            ReplyKeyboardMarkup, FSInputFile, BufferedInputFile)
 
@@ -81,9 +83,29 @@ async def reply(m: Message, text: str, reply_markup=None, **kw):
 
 
 limiter = sender.RateLimiter(config.SEND_RATE)
-# фоновые рассылки тревог (держим ссылки, чтобы задачи не собрал GC)
+# фоновые задачи (держим ссылки, чтобы их не собрал GC); _out_tasks — те из них, что шлют
+# сообщения: при остановке бота (деплой) их дожидаемся
 _bg_tasks: set[asyncio.Task] = set()
-_alerts_lock = asyncio.Lock()   # тревоги уходят пачками строго по очереди
+_out_tasks: set[asyncio.Task] = set()
+STOP_SEND_WAIT = 6   # Docker даёт на остановку 10 с
+
+
+def bg(coro: Coroutine, out: bool = False) -> asyncio.Task:
+    """Запустить в фоне; out — задача отправляет сообщения."""
+    t = asyncio.create_task(coro)
+    for tasks in (_bg_tasks, _out_tasks) if out else (_bg_tasks,):
+        tasks.add(t)
+        t.add_done_callback(tasks.discard)
+    return t
+
+
+async def finish_sending():
+    """Остановка бота: дослать начатое. Тревога уже отмечена в базе как отправленная, после
+    перезапуска бот её не повторит."""
+    if _out_tasks:
+        _, left = await asyncio.wait(set(_out_tasks), timeout=STOP_SEND_WAIT)
+        if left:
+            log.warning("остановка: не дождались отправки, задач: %s", len(left))
 
 
 class Msg(str):
@@ -157,9 +179,7 @@ def app_feed(chat_id: int, text: str, kind: str | None = None, key: str | None =
         sub = db.get(chat_id)
         data = push.payload(msg_id, kind, str(text), sub.title if sub else None, key, silent,
                             ts=now, test=test)
-        t = asyncio.create_task(push_out(chat_id, data))
-        _bg_tasks.add(t)
-        t.add_done_callback(_bg_tasks.discard)
+        bg(push_out(chat_id, data), out=True)
 
 
 async def push_out(chat_id: int, data: dict[str, str]):
@@ -174,7 +194,7 @@ async def push_one(dev_id: int, token: str, data: dict[str, str]):
         res = await fcm.send(http, token, data)
         if res == "gone":
             log.info("push: токен телефона %s больше не действует, забываем", dev_id)
-            db.app_fcm(dev_id, None)
+            db.app_fcm_gone(dev_id, token)
         if res != "retry":
             return
         if delay is None:
@@ -195,14 +215,20 @@ async def push_probe(dev: dict, probe: str, delay: int) -> str:
         async def later():
             await asyncio.sleep(delay)
             await push_one(dev["id"], dev["fcm"], data)
-        t = asyncio.create_task(later())
-        _bg_tasks.add(t)
-        t.add_done_callback(_bg_tasks.discard)
+        bg(later())
         return "ok"
     res = await fcm.send(http, dev["fcm"], data)
     if res == "gone":
-        db.app_fcm(dev["id"], None)
+        db.app_fcm_gone(dev["id"], dev["fcm"])
     return res
+
+
+def move_chat(old_id: int, new_id: int):
+    """Группа стала супергруппой: настройки и лента приложения — на новый id."""
+    db.move_chat(old_id, new_id)
+    if old_id in app_chats:
+        app_chats.discard(old_id)
+        app_chats.add(new_id)
 
 
 async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | None:
@@ -217,11 +243,17 @@ async def _send_part(chat_id: int, text: str, silent: bool, kb_menu) -> int | No
             limiter.success()
             return chat_id
         except TelegramRetryAfter as e:
-            limiter.pause(e.retry_after + 1)
+            if chat_id < 0:
+                # у группы свой лимит (~20 сообщений в минуту): ждёт только она, иначе одна
+                # группа с потоком тревог задерживала бы их всем
+                log.warning("Telegram 429: группа %s ждёт %s с", chat_id, e.retry_after)
+                await asyncio.sleep(e.retry_after + 1)
+            else:
+                limiter.pause(e.retry_after + 1)
         except TelegramMigrateToChat as e:
             # группа стала супергруппой: у неё новый id, переносим настройки и шлём туда
             log.info("chat %s migrated to %s", chat_id, e.migrate_to_chat_id)
-            db.move_chat(chat_id, e.migrate_to_chat_id)
+            move_chat(chat_id, e.migrate_to_chat_id)
             chat_id = e.migrate_to_chat_id
         except (TelegramNetworkError, TelegramServerError) as e:
             # сбой сети или 5xx у Telegram — не теряем тревогу, пробуем ещё раз
@@ -245,11 +277,30 @@ async def send_many(items: list[tuple[int, str]]):
     await sender.broadcast(items, send_tg, config.SEND_CONCURRENCY)
 
 
+# Тревоги, которые ещё не ушли в Telegram, по чатам. Порядок важен только внутри чата: чат, где
+# отправка застряла (сеть, лимит группы), не задерживает следующие тревоги остальным.
+_alert_queue: dict[int, deque[str]] = {}
+_alert_busy: set[int] = set()
+
+
+async def _drain_alerts(chat_id: int, _text: str):
+    """Отправить всё, что накопилось чату. Уже отправляет другая пачка — она заберёт и наше."""
+    if chat_id in _alert_busy:
+        return
+    _alert_busy.add(chat_id)
+    try:
+        while q := _alert_queue.get(chat_id):
+            await send_tg(chat_id, q.popleft())
+        _alert_queue.pop(chat_id, None)
+    finally:
+        _alert_busy.discard(chat_id)
+
+
 async def _send_alerts(items: list[tuple[int, str]]):
-    for chat_id, text in items:      # до блокировки: прошлая пачка могла застрять в Telegram
+    for chat_id, text in items:      # сначала всем телефонам, потом очередь Telegram
         feed(chat_id, text)
-    async with _alerts_lock:
-        await sender.broadcast(items, send_tg, config.SEND_CONCURRENCY)
+        _alert_queue.setdefault(chat_id, deque()).append(text)
+    await sender.broadcast(items, _drain_alerts, config.SEND_CONCURRENCY)
 
 
 def _menu(lang: str) -> ReplyKeyboardMarkup:
@@ -659,7 +710,9 @@ async def refresh_source(src: str, store: bool = True) -> dict[str, list[str]]:
                 db.sched_put(src, q, day, iv)
         db.commit()
         return {}
-    first = not db.sched_has(src)
+    # первая загрузка источника — без «графік оновлено». Отметка — в settings, а не по пустой
+    # таблице sched: после двух дней без данных она тоже пуста, и вернувшийся график приходил молча
+    first = not sched_known(src)
     t = today()
     changed: dict[str, list[str]] = {}
     for q, days in data.items():
@@ -669,8 +722,15 @@ async def refresh_source(src: str, store: bool = True) -> dict[str, list[str]]:
                 db.sched_put(src, q, day, iv)
                 if not first:
                     changed.setdefault(q, []).append(day)
+    if first and db.sched_has(src):
+        db.set_setting(f"sched_seen:{src}", "1")
     db.commit()
     return changed
+
+
+def sched_known(src: str) -> bool:
+    """График этого источника уже хоть раз загружали."""
+    return db.sched_has(src) or db.setting(f"sched_seen:{src}") is not None
 
 
 async def check_power_health(src: str):
@@ -984,10 +1044,8 @@ async def alerts_loop():
                              [known[k]["location_title"] for k in gone_keys])
                     items = alert_items(db.all(), current, new_keys, known, gone_keys, closed)
                     # рассылка идёт в фоне, опрос тревог не ждёт её окончания;
-                    # пачки уходят по очереди, так что «відбій» не обгонит тревогу
-                    t = asyncio.create_task(_send_alerts(items))
-                    _bg_tasks.add(t)
-                    t.add_done_callback(_bg_tasks.discard)
+                    # в каждом чате порядок сохраняется, так что «відбій» не обгонит тревогу
+                    bg(_send_alerts(items), out=True)
             known = current
         except Exception as e:  # noqa: BLE001
             log.warning("alerts error: %s", alerts.err_text(e))
@@ -1518,7 +1576,7 @@ async def cmd_svet(m: Message, command: CommandObject):
     sub = db.get(m.chat.id)
     if not sub:
         return await reply(m, T(None, "need_start"))
-    args = (command.args or "").split()
+    args = (command.args or "").replace(",", " ").split()
     if not args:
         return await reply(m, schedule_text(sub), reply_markup=svet_kb(sub))
     if not await guard(m):
@@ -1545,6 +1603,31 @@ async def cmd_svet(m: Message, command: CommandObject):
 
 
 # ---------- кнопки ----------
+@dp.callback_query.middleware()
+async def cb_errors(handler, c: CallbackQuery, data: dict):
+    """Обычные сбои кнопок: без ответа на нажатие кнопка в Telegram «крутится» и молчит."""
+    try:
+        return await handler(c, data)
+    except TelegramBadRequest as e:
+        err = str(e).lower()
+        if "query is too old" in err or "query id is invalid" in err:   # отвечать уже поздно
+            return log.info("кнопка %s: ответ опоздал", c.data)
+        if "message is not modified" in err:                            # двойное нажатие
+            return await c.answer()
+        if "message can't be edited" not in err and "message to edit not found" not in err:
+            raise
+    except AttributeError:
+        if not isinstance(c.message, InaccessibleMessage):
+            raise
+    # сообщение слишком старое или удалено — изменить его Telegram не даёт
+    await c.answer(T(lang_of(c.message.chat.id), "old_button"), show_alert=True)
+
+
+@dp.message(F.migrate_to_chat_id)
+async def on_migrate(m: Message):
+    move_chat(m.chat.id, m.migrate_to_chat_id)
+
+
 async def cb_guard(c: CallbackQuery) -> bool:
     if await is_admin(c.message.chat.id, c.message.chat.type, c.from_user.id):
         return True
@@ -1896,6 +1979,9 @@ async def cb_raion(c: CallbackQuery):
             tree = await region_tree()
             if tree is None:
                 return await c.answer(T(lang, "rn_no_tree"), show_alert=True)
+            sub = db.get(chat_id)   # пока грузился справочник, могли нажать другую кнопку
+            if not sub:
+                return await c.answer(T(None, "need_start"), show_alert=True)
             raions = places.raion_list(tree, ob)
             if act in ("r", "t", "h") and not nums[1] < len(raions):
                 act = "o"   # справочник обновился — назад к списку районов
@@ -1971,10 +2057,10 @@ async def source_queues(src: str, refresh: bool = True) -> list[str]:
     """Очереди поставщика (загружаем источник, если ещё не загружен или refresh)."""
     if refresh or src not in source_cache:
         try:
-            # Если график источника уже есть в базе, кнопки только обновляют список
+            # Если источником уже кто-то пользуется, кнопки только обновляют список
             # очередей. Раньше они записывали новый график в базу, и power_loop потом
             # не видел изменений — уведомление «графік оновлено» не приходило никому.
-            await refresh_source(src, store=not db.sched_has(src))
+            await refresh_source(src, store=src not in db.used_sources() or not sched_known(src))
         except Exception as e:  # noqa: BLE001
             log.warning("source %s: %s", src, e)
     return sorted(source_cache.get(src, ({}, ""))[0], key=power.queue_sort_key)
@@ -2040,6 +2126,12 @@ async def cb_power(c: CallbackQuery):
             return await c.answer(T(lang, "max_power", n=MAX_POWER), show_alert=True)
         await c.answer(T(lang, "loading"))
         queues = await source_queues(src, refresh=act == "k" or src not in source_cache)
+        sub = db.get(chat_id)   # пока грузился источник, могли нажать другую кнопку
+        if not sub:
+            return
+        pq = sub.power_queues
+        if src not in pq and len(pq) >= MAX_POWER:
+            return await edit(c, *power_home(sub))
         if not queues and src not in pq:
             back = [[(T(lang, "rn_back_btn"), "pw:home" if pq else "pw:add")]]
             return await edit(c, T(lang, "load_failed"), kb(back))
@@ -2259,9 +2351,7 @@ async def send_test(chat_id: int, topic: int | None):
 
 
 def start_test(chat_id: int, topic: int | None):
-    t = asyncio.create_task(send_test(chat_id, topic))
-    _bg_tasks.add(t)
-    t.add_done_callback(_bg_tasks.discard)
+    bg(send_test(chat_id, topic))
 
 
 @dp.message(Command("test"))
@@ -2313,9 +2403,7 @@ async def delete_later(chat_id: int, message_id: int, due: float):
 
 
 def schedule_delete(chat_id: int, message_id: int, due: float):
-    t = asyncio.create_task(delete_later(chat_id, message_id, due))
-    _bg_tasks.add(t)
-    t.add_done_callback(_bg_tasks.discard)
+    bg(delete_later(chat_id, message_id, due))
 
 
 def app_linked(chat_id: int, message_id: int):
@@ -2335,9 +2423,7 @@ def app_logout(dev: dict):
 
 def bg_send(chat_id: int, text: str):
     """Сообщение из запроса приложения — в фоне: ответ телефону Telegram не ждёт."""
-    t = asyncio.create_task(send(chat_id, text))
-    _bg_tasks.add(t)
-    t.add_done_callback(_bg_tasks.discard)
+    bg(send(chat_id, text), out=True)
 
 
 def resume_deletes():
@@ -2450,8 +2536,8 @@ def settings_fields(sub: Sub, body: dict, tree: places.Tree | None = None) -> di
     out: dict = {}
     for key, val in body.items():
         if key == "oblasts":
-            if (not isinstance(val, list) or len(val) > MAX_OBLASTS or len(set(val)) != len(val)
-                    or any(o not in OBLASTS for o in val)):
+            if (not isinstance(val, list) or len(val) > MAX_OBLASTS or any(o not in OBLASTS for o in val)
+                    or len(set(val)) != len(val)):
                 raise ValueError("bad_oblasts")
             out["oblast"] = ",".join(val) or None
             out["raion"] = places.keep_oblasts(sub.raion, val) if val else None
@@ -2667,7 +2753,10 @@ async def set_commands():
     """Меню команд Telegram: по умолчанию украинское, для русскоязычного Telegram — русское."""
     for lang in i18n.TEXTS:
         cmds = [BotCommand(command=c, description=T(lang, f"cmd_{c}")) for c in COMMANDS]
-        await bot.set_my_commands(cmds, language_code=None if lang == i18n.DEFAULT else lang)
+        try:
+            await bot.set_my_commands(cmds, language_code=None if lang == i18n.DEFAULT else lang)
+        except Exception as e:  # noqa: BLE001 — меню останется прежним, запуску бота это не мешает
+            log.warning("меню команд (%s) не обновлено: %s", lang, e)
 
 
 async def main():
@@ -2702,6 +2791,7 @@ async def main():
     finally:
         for t in tasks:
             t.cancel()
+        await finish_sending()
         if api_runner:
             await api_runner.cleanup()
         await http.close()

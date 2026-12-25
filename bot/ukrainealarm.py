@@ -93,7 +93,10 @@ async def fetch_regions(session: aiohttp.ClientSession, token: str = "") -> dict
         try:
             async with session.get(f"{base}/regions", headers=headers, timeout=timeout) as r:
                 r.raise_for_status()
-                _regions = parse_regions(await r.json(content_type=None))
+                regions = parse_regions(await r.json(content_type=None))
+                if not regions:     # пустой ответ не затирает прежний справочник
+                    raise ValueError("ukrainealarm: пустой справочник /regions")
+                _regions = regions
                 _regions_at = time.monotonic()
                 return _regions
         except Exception as e:  # noqa: BLE001
@@ -128,4 +131,7 @@ async def fetch_active(session: aiohttp.ClientSession, token: str) -> dict[str, 
         _regions_at = time.monotonic() - REGIONS_TTL + 3600   # снова попробуем через час
     async with session.get(f"{base}/alerts", headers=headers, timeout=timeout) as r:
         r.raise_for_status()
-        return convert(await r.json(content_type=None), regions)
+        data = await r.json(content_type=None)
+    if not isinstance(data, list):   # не список — сбой источника, а не «тревог нет» (ложный «відбій»)
+        raise ValueError("ukrainealarm: в ответе нет списка тревог")
+    return convert(data, regions)

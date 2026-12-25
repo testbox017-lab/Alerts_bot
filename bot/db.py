@@ -458,8 +458,17 @@ class DB:
         return cur.rowcount > 0
 
     def app_fcm(self, device_id: int, token: str | None):
-        """Токен FCM телефона (None — push не слать)."""
+        """Токен FCM телефона (None — push не слать). Токен — это одно установленное приложение:
+        если его подключили заново (другое имя или чат), у прежней записи токен убираем, иначе
+        push приходил бы дважды или из старого чата."""
+        if token:
+            self.c.execute("UPDATE app_devices SET fcm=NULL WHERE fcm=? AND id<>?", (token, device_id))
         self.c.execute("UPDATE app_devices SET fcm=? WHERE id=?", (token, device_id))
+        self.c.commit()
+
+    def app_fcm_gone(self, device_id: int, token: str):
+        """Токен больше не действует. Если телефон уже прислал новый, его не трогаем."""
+        self.c.execute("UPDATE app_devices SET fcm=NULL WHERE id=? AND fcm=?", (device_id, token))
         self.c.commit()
 
     def app_push_targets(self, chat_id: int) -> list[tuple[int, str]]:

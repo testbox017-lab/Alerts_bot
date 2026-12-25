@@ -16,7 +16,7 @@ def _slot_map() -> dict[str, tuple[int, int]]:
     p = int(config.POSSIBLE_AS_OFF)
     # слот "k" = час (k-1):00–k:00 -> (выкл. 1-я половина, выкл. 2-я половина)
     return {"yes": (0, 0), "no": (1, 1), "first": (1, 0), "second": (0, 1),
-            "mfirst": (p, 0), "msecond": (0, p)}
+            "maybe": (p, p), "mfirst": (p, 0), "msecond": (0, p)}
 
 
 def slots_to_intervals(slots: dict) -> list[Interval]:

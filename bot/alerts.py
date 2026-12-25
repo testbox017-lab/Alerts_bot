@@ -140,7 +140,12 @@ async def fetch_alertsinua(session: aiohttp.ClientSession, timeout: float = 15) 
                            timeout=aiohttp.ClientTimeout(total=timeout)) as r:
         r.raise_for_status()
         data = await r.json()
-    return {alert_key(a): a for a in data.get("alerts", [])}
+    # ответ 200 без списка тревог (заглушка, сообщение об ошибке) — это сбой источника, а не
+    # «тревог нет»: иначе всем ушёл бы ложный «відбій»
+    items = data.get("alerts") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        raise ValueError("alerts.in.ua: в ответе нет списка тревог")
+    return {alert_key(a): a for a in items}
 
 
 def alert_key(a: dict) -> str:
