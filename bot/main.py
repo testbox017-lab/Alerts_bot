@@ -493,6 +493,7 @@ def summary_text(sub: Sub, now: datetime) -> str:
                 parts.append(T(lang, "sched_q", tag=tag, body=body))
         if per_queue and any(is_static(s) for s, _ in per_queue):
             parts[-1] += static_note([s for s, _ in per_queue], lang)
+        parts[-1] += no_today_note(sub, day)
     if sub.oblasts:
         rows = db.alert_rows((now - timedelta(days=1)).timestamp())
         parts.append(digest.day_text(rows, sub.oblasts, sub.raion, now, lang))
@@ -549,6 +550,26 @@ def static_note(srcs, lang: str | None) -> str:
                    for s in dict.fromkeys(srcs) if is_static(s))
 
 
+def missing_today(sub: Sub, day: str) -> list[tuple[str, str]]:
+    """Очереди чата, для которых нет графика на день (ни от источника, ни вручную)."""
+    return [(src, q) for (src, q), by_day in db.schedules_for(sub, day).items()
+            if q and not is_static(src) and day not in by_day]
+
+
+def site_line(src: str, lang: str | None) -> str:
+    site = POWER_SITES.get(src)
+    return T(lang, "health_site", site=site) if site else T(lang, "health_site_any")
+
+
+def no_today_note(sub: Sub, day: str) -> str:
+    """Пометка под графиком: графика на сегодня нет, но отключения возможны."""
+    srcs = list(dict.fromkeys(src for src, _ in missing_today(sub, day)))
+    if not srcs:
+        return ""
+    lines = dict.fromkeys(site_line(src, sub.lang) for src in srcs)
+    return "\n\n" + "\n".join([T(sub.lang, "no_today_note"), *lines])
+
+
 def has_manual(chat_id: int) -> bool:
     """Есть ли ручные правки /svet на сегодня или позже (старые дни не показываются)."""
     t = today()
@@ -588,7 +609,7 @@ def schedule_text(sub: Sub) -> str:
     lang = sub.lang
     per_queue = db.schedules_for(sub, today())
     if not any(per_queue.values()):
-        return T(lang, "sched_unknown")
+        return T(lang, "sched_unknown") + no_today_note(sub, today())
     manual = db.overrides(sub.chat_id)
     main_src = sub.main_power or ""
 
@@ -598,7 +619,8 @@ def schedule_text(sub: Sub) -> str:
 
     if len(per_queue) == 1:
         (src, _), data = next(iter(per_queue.items()))
-        return T(lang, "outages") + ":\n" + "\n".join(lines(src, data)) + static_note([src], lang)
+        return T(lang, "outages") + ":\n" + "\n".join(lines(src, data)) + static_note([src], lang) \
+            + no_today_note(sub, today())
     many_ob = len(sub.powers) > 1
 
     def title(src: str, q: str) -> str:
@@ -610,7 +632,8 @@ def schedule_text(sub: Sub) -> str:
 
     parts = [title(src, q) + ":\n" + ("\n".join(lines(src, data)) or T(lang, "no_sched_yet"))
              for (src, q), data in per_queue.items()]
-    return T(lang, "outages") + "\n\n" + "\n\n".join(parts) + static_note([s for s, _ in per_queue], lang)
+    return T(lang, "outages") + "\n\n" + "\n\n".join(parts) + static_note([s for s, _ in per_queue], lang) \
+        + no_today_note(sub, today())
 
 
 # ---------- источники графиков ----------
@@ -668,6 +691,38 @@ async def check_power_health(src: str):
                      for sub in db.all() if src in sub.powers])
 
 
+NO_TODAY_GRACE = timedelta(minutes=30)   # после полуночи ждём: источники переходят на новый день не сразу
+
+
+async def warn_no_today(src: str, now: datetime):
+    """Источник загрузился, но графика на сегодня у очереди нет, хотя вчера был, — сразу
+    предупреждаем, один раз за день. Время обновления файла тут не помогает: сборщик
+    переписывает его и без новых данных. Если графика не было и вчера, молчим, чтобы не
+    повторять это каждый день, когда отключений не планируют. Появится график — придёт
+    обычное «графік оновлено»."""
+    day = now.date().isoformat()
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    if is_static(src) or power_problem.get(src) or now - midnight < NO_TODAY_GRACE:
+        return
+    yesterday = (now.date() - timedelta(days=1)).isoformat()
+    key = f"nosched|{src}|{day}"
+    items = []
+    for sub in db.all():
+        if db.was_sent(sub.chat_id, key):
+            continue
+        lost = [(s, q) for s, q in missing_today(sub, day)
+                if s == src and yesterday in db.sched_get(s, q)]
+        if not lost:
+            continue
+        db.mark_sent(sub.chat_id, key, day, commit=False)
+        items.append((sub.chat_id, T(sub.lang, "no_today_warn", name=power_name(src),
+                                     tag=queues_tag(sub, lost)) + "\n" + site_line(src, sub.lang)))
+    db.commit()
+    if items:
+        log.warning("power source %s: no schedule for %s", src, day)
+        await send_many(items)
+
+
 async def power_loop():
     while True:
         beats["power"] = time.monotonic()
@@ -682,7 +737,12 @@ async def power_loop():
             except Exception as e:  # noqa: BLE001
                 log.warning("power source %s: %s", src, e)
                 changed = {}
+                loaded = False
+            else:
+                loaded = True
             await check_power_health(src)
+            if loaded:
+                await warn_no_today(src, datetime.now(TZ))
             if not changed:
                 continue
             upd = source_cache[src][1]
